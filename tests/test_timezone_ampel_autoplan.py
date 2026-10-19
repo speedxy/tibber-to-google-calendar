@@ -61,14 +61,14 @@ def test_ladetermin_beschreibung_in_lokaler_zeit():
 
 # ---- Ampel ----
 
-def test_normal_bildet_eigene_periode():
+def test_normal_erzeugt_keine_periode():
     prices = [
         {"startsAt": (NOW + timedelta(hours=h)).isoformat(), "total": 0.30, "level": lvl}
         for h, lvl in enumerate(["CHEAP", "NORMAL", "NORMAL", "EXPENSIVE"])
     ]
     periods = group_price_periods(prices)
     assert periods["CHEAP"] == [(NOW, NOW + timedelta(hours=1))]
-    assert periods["NORMAL"] == [(NOW + timedelta(hours=1), NOW + timedelta(hours=3))]
+    assert "NORMAL" not in periods
     assert periods["EXPENSIVE"] == [(NOW + timedelta(hours=3), NOW + timedelta(hours=4))]
 
 

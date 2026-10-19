@@ -468,7 +468,7 @@ Das Skript erstellt vier Event-Typen, alle mit Hashtags zur Identifikation:
 
 | Hashtag | Inhalt | Wann |
 |---------|--------|------|
-| `#Tibber` | Preis-Perioden als Ampel: 🟢 günstig, 🟡 normal, 🔴 teuer (auch als Terminfarbe) | Tag 0–1, neu bei geänderten Preisen |
+| `#Tibber` | Preis-Perioden als Ampel: 🟢 günstig, 🔴 teuer (auch als Terminfarbe); normale Stunden bleiben frei | Tag 0–1, neu bei geänderten Preisen |
 | `#Vorhersage` | Geschätzte Preis-Perioden aus der Preisprognose, gleiche Ampel mit „(Prognose)“ | Tag 2–7, zweimal täglich aktualisiert |
 | `#charging` 🔋 | Konkrete Lade-Blöcke (kommen aus Plänen), Titel zeigt den erwarteten Akkustand am Blockende | bei `#charge`-Zielen oder Auto-Planung |
 | `#charge` (Input) | Du legst diese an. Skript überschreibt nur Description | Nutzer-gesteuert |

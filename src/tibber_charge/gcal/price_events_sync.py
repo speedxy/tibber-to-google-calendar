@@ -34,7 +34,9 @@ from tibber_charge.tibber.grouping import group_price_periods
 
 # -------- Event-Builder --------
 
-# Ampel pro Preis-Level: (Emoji, Kurztext, Google-Kalenderfarbe).
+# Ampel pro Preis-Level: (Emoji, Kurztext, Google-Kalenderfarbe). NORMAL
+# bekommt keine eigenen Termine (siehe group_price_periods), der Eintrag
+# ist nur Rückfall.
 # colorId: 10 Basilikum (dunkelgrün), 2 Salbei (hellgrün), 5 Banane (gelb),
 # 6 Mandarine (orange), 11 Tomate (rot).
 TRAFFIC_LIGHT: dict[str, tuple[str, str, str]] = {
@@ -48,7 +50,7 @@ TRAFFIC_LIGHT: dict[str, tuple[str, str, str]] = {
 
 # Version erhöhen, wenn sich Titel/Beschreibung/Farbe der Preis-Termine ändern,
 # damit bestehende Termine trotz gleicher Preise einmalig neu geschrieben werden.
-EVENT_FORMAT_VERSION = 2
+EVENT_FORMAT_VERSION = 3
 
 
 def traffic_light(level: str) -> tuple[str, str, str]:

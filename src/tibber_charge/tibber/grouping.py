@@ -6,15 +6,15 @@ from datetime import datetime, timedelta
 from dateutil import parser
 
 
-PRICE_LEVELS = ("NEGATIVE", "VERY_CHEAP", "CHEAP", "NORMAL", "EXPENSIVE", "VERY_EXPENSIVE")
+PRICE_LEVELS = ("NEGATIVE", "VERY_CHEAP", "CHEAP", "EXPENSIVE", "VERY_EXPENSIVE")
 
 
 def group_price_periods(prices: list[dict]) -> dict[str, list[tuple[datetime, datetime]]]:
     """Gruppiert Preisperioden anhand der Tibber-Kategorisierung.
 
     Stunden mit negativem Preis werden separat als NEGATIVE gruppiert und
-    nicht zusätzlich in CHEAP/VERY_CHEAP einsortiert. NORMAL bildet seit der
-    Ampel-Darstellung eigene (gelbe) Perioden.
+    nicht zusätzlich in CHEAP/VERY_CHEAP einsortiert. NORMAL-Stunden beenden
+    nur Perioden und erzeugen keine eigenen (hält den Kalender übersichtlich).
     """
     categorized_periods: dict[str, list[tuple[datetime, datetime]]] = {
         level: [] for level in PRICE_LEVELS
@@ -30,6 +30,14 @@ def group_price_periods(prices: list[dict]) -> dict[str, list[tuple[datetime, da
         price_level = "NEGATIVE" if price["total"] < 0 else price["level"]
         price_time = parser.isoparse(price["startsAt"])
         last_time = price_time
+
+        if price_level == "NORMAL":
+            for level in current_periods:
+                start = current_periods[level]
+                if start is not None:
+                    categorized_periods[level].append((start, price_time))
+                    current_periods[level] = None
+            continue
 
         if price_level in categorized_periods:
             if current_periods[price_level] is None:
