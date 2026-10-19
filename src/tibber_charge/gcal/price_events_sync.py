@@ -25,6 +25,7 @@ from tibber_charge.gcal.events import (
     create_event,
     delete_events_matching,
 )
+from tibber_charge.localtime import to_local
 from tibber_charge.prices.forecast.levels import apply_dynamic_levels
 from tibber_charge.prices.types import UnifiedPrice
 from tibber_charge.state import CalendarEventsCache
@@ -33,34 +34,48 @@ from tibber_charge.tibber.grouping import group_price_periods
 
 # -------- Event-Builder --------
 
+# Ampel pro Preis-Level: (Emoji, Kurztext, Google-Kalenderfarbe).
+# colorId: 10 Basilikum (dunkelgrün), 2 Salbei (hellgrün), 5 Banane (gelb),
+# 6 Mandarine (orange), 11 Tomate (rot).
+TRAFFIC_LIGHT: dict[str, tuple[str, str, str]] = {
+    "NEGATIVE": ("🟢", "Negativ", "10"),
+    "VERY_CHEAP": ("🟢", "Sehr günstig", "10"),
+    "CHEAP": ("🟢", "Günstig", "2"),
+    "NORMAL": ("🟡", "Normal", "5"),
+    "EXPENSIVE": ("🔴", "Teuer", "6"),
+    "VERY_EXPENSIVE": ("🔴", "Sehr teuer", "11"),
+}
+
+# Version erhöhen, wenn sich Titel/Beschreibung/Farbe der Preis-Termine ändern,
+# damit bestehende Termine trotz gleicher Preise einmalig neu geschrieben werden.
+EVENT_FORMAT_VERSION = 2
+
+
+def traffic_light(level: str) -> tuple[str, str, str]:
+    return TRAFFIC_LIGHT.get(level, ("⚪", level, ""))
+
+
+def _price_range(values_ct: list[float]) -> str:
+    lo, hi = min(values_ct), max(values_ct)
+    return f"{lo:.1f}ct" if lo == hi else f"{lo:.1f}-{hi:.1f}ct"
+
+
 def build_tibber_event(
     level: str,
     period_prices: list[tuple[datetime, float]],
 ) -> tuple[str, str]:
-    """Titel + Description eines #Tibber-Preisinformations-Events."""
+    """Titel + Description eines #Tibber-Preisinformations-Events (Ampel)."""
+    emoji, label, _ = traffic_light(level)
     if period_prices:
-        min_price = min(p[1] for p in period_prices)
-        max_price = max(p[1] for p in period_prices)
-        if min_price == max_price:
-            price_range = f"{min_price:.1f}ct"
-        else:
-            price_range = f"{min_price:.1f}ct - {max_price:.1f}ct"
-
-        if level == "NEGATIVE":
-            title_prefix = "Negativer Strompreis"
-        elif level in ("CHEAP", "VERY_CHEAP"):
-            title_prefix = "Niedriger Strompreis"
-        else:
-            title_prefix = "Strompreis"
+        price_range = _price_range([p[1] for p in period_prices])
         description = "\n".join(
-            f"{pt.strftime('%H:%M')}: {pp:.1f}ct" for pt, pp in period_prices
+            f"{to_local(pt).strftime('%H:%M')}: {pp:.1f}ct" for pt, pp in period_prices
         )
     else:
         price_range = "Unbekannt"
-        title_prefix = "Strompreis"
         description = "Keine Preisdaten verfügbar"
 
-    title = f"⚡ {title_prefix}: {price_range} [{level}] #Tibber"
+    title = f"{emoji} {label}: {price_range} #Tibber"
     return title, description
 
 
@@ -71,21 +86,12 @@ def build_forecast_event(
     generated_at: str | None,
 ) -> tuple[str, str]:
     """Titel + Description eines #Vorhersage-Events. Macht Unsicherheit explizit."""
+    emoji, label, _ = traffic_light(level)
     if not period_prices:
-        return f"🔮 Vorhersage: Unbekannt [{level}] #Vorhersage", "Keine Forecast-Daten verfügbar"
+        return f"{emoji} {label} (Prognose): Unbekannt #Vorhersage", "Keine Forecast-Daten verfügbar"
 
-    totals_ct = [round(p.total * 100, 1) for p in period_prices]
-    min_ct, max_ct = min(totals_ct), max(totals_ct)
-    price_range = f"{min_ct:.1f}ct" if min_ct == max_ct else f"{min_ct:.1f}ct - {max_ct:.1f}ct"
-
-    if level == "NEGATIVE":
-        prefix = "Negativer Strompreis (Schätzung)"
-    elif level in ("CHEAP", "VERY_CHEAP"):
-        prefix = "Niedriger Strompreis (Schätzung)"
-    else:
-        prefix = "Strompreis (Schätzung)"
-
-    title = f"🔮 {prefix}: {price_range} [{level}] #Vorhersage"
+    price_range = _price_range([round(p.total * 100, 1) for p in period_prices])
+    title = f"{emoji} {label} (Prognose): ~{price_range} #Vorhersage"
 
     lines = [
         "⚠️ Schätzung — kein verlässlicher Strompreis!",
@@ -99,7 +105,7 @@ def build_forecast_event(
     lines.append("Stunden-Details:")
     for p in period_prices:
         try:
-            ts = date_parser.isoparse(p.startsAt)
+            ts = to_local(date_parser.isoparse(p.startsAt))
             time_str = ts.strftime("%d.%m. %H:%M")
         except (ValueError, TypeError):
             time_str = p.startsAt
@@ -117,7 +123,7 @@ def build_forecast_event(
 
 def hash_tibber_prices(prices: list[dict]) -> str:
     """Hash über die Tibber-Eingabe — wenn identisch, sind die Output-Events identisch."""
-    h = hashlib.md5()
+    h = hashlib.md5(f"v{EVENT_FORMAT_VERSION}|".encode())
     sorted_dicts = sorted(prices, key=lambda d: d.get("startsAt", ""))
     for d in sorted_dicts:
         starts = d.get("startsAt", "")
@@ -134,7 +140,7 @@ def hash_forecast_prices(prices: list[UnifiedPrice]) -> str:
     Distribution ändert) — sonst würden Forecast-Updates mit gleichen Werten
     aber neuen Levels den Cache nicht invalidieren.
     """
-    h = hashlib.md5()
+    h = hashlib.md5(f"v{EVENT_FORMAT_VERSION}|".encode())
     sorted_prices = sorted(prices, key=lambda p: p.startsAt)
     for p in sorted_prices:
         total = round(float(p.total), 6)
@@ -209,6 +215,7 @@ def sync_tibber_events(
                 creds=creds,
                 description=description,
                 reminders_minutes=reminders_minutes,
+                color_id=traffic_light(level)[2] or None,
             )
             if event_id:
                 new_ids.append(event_id)
@@ -300,6 +307,7 @@ def sync_forecast_events(
                 creds=creds,
                 description=description,
                 reminders_minutes=None,
+                color_id=traffic_light(level)[2] or None,
             )
             if event_id:
                 new_ids.append(event_id)

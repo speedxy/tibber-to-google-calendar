@@ -4,6 +4,9 @@ import json
 import logging
 import os
 from dataclasses import dataclass, field
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from tibber_charge.localtime import DEFAULT_TIMEZONE
 
 
 @dataclass(frozen=True)
@@ -75,6 +78,11 @@ class ChargingConfig:
     # GOOGLE_CALENDAR_ID. Lesezugriff reicht; mit Schreibzugriff bekommt der
     # #charge-Termin zusätzlich den Ladeplan in die Beschreibung.
     target_calendar_ids: tuple[str, ...] = ()
+    # Auto-Planung: Liegt kein #charge-Ladeziel im Preisfenster (Tibber +
+    # Prognose), lädt der Planer im ganzen Fenster zu den günstigsten Preisen
+    # auf `auto_plan_target_soc`.
+    auto_plan_enabled: bool = True
+    auto_plan_target_soc: int = 100
 
     def targets_or(self, default_calendar_id: str) -> tuple[str, ...]:
         return self.target_calendar_ids or (default_calendar_id,)
@@ -120,6 +128,8 @@ class Config:
     charging: ChargingConfig = field(default_factory=ChargingConfig)
     homeassistant: HomeAssistantConfig = field(default_factory=HomeAssistantConfig)
     tibber_data_api: TibberDataApiConfig | None = None
+    # IANA-Zeitzone für Kalendertermine und Anzeige, unabhängig von der Server-TZ.
+    timezone: str = DEFAULT_TIMEZONE
 
 
 def load_config(base_dir: str) -> Config:
@@ -198,6 +208,10 @@ def load_config(base_dir: str) -> Config:
             slot_minutes=int(charging_raw.get("slot_minutes", ChargingConfig.slot_minutes)),
             max_cycles_warning=int(charging_raw.get("max_cycles_warning", 3)),
             target_calendar_ids=tuple(str(c) for c in (charging_raw.get("target_calendar_ids") or []) if c),
+            auto_plan_enabled=bool(charging_raw.get("auto_plan_enabled", ChargingConfig.auto_plan_enabled)),
+            auto_plan_target_soc=max(1, min(100, int(
+                charging_raw.get("auto_plan_target_soc", ChargingConfig.auto_plan_target_soc)
+            ))),
         )
     except (TypeError, ValueError) as e:
         logging.warning(f"⚠️ CHARGING-Block ungültig ({e}). Verwende Defaults.")
@@ -222,6 +236,13 @@ def load_config(base_dir: str) -> Config:
 
     tibber_data_api = _parse_tibber_data_api(data.get("TIBBER_DATA_API") or {})
 
+    tz_name = str(data.get("TIMEZONE") or DEFAULT_TIMEZONE)
+    try:
+        ZoneInfo(tz_name)
+    except (ZoneInfoNotFoundError, ValueError):
+        logging.warning(f"⚠️ TIMEZONE {tz_name!r} unbekannt. Verwende {DEFAULT_TIMEZONE}.")
+        tz_name = DEFAULT_TIMEZONE
+
     return Config(
         tibber_api_key=data["TIBBER_API_KEY"],
         google_calendar_id=data["GOOGLE_CALENDAR_ID"],
@@ -231,6 +252,7 @@ def load_config(base_dir: str) -> Config:
         charging=charging,
         homeassistant=homeassistant,
         tibber_data_api=tibber_data_api,
+        timezone=tz_name,
     )
 
 

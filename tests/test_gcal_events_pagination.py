@@ -135,3 +135,13 @@ def test_delete_events_matching_ueberspringt_andere_summaries(build_mock):
     assert deleted == 2
     # Nur 2 Deletes (Event "b" wurde übersprungen)
     assert service.events.return_value.delete.call_count == 2
+
+
+@patch("tibber_charge.gcal.events.build")
+def test_delete_event_by_id_410_zaehlt_als_erfolg(build_mock):
+    from tibber_charge.gcal.events import delete_event_by_id
+    resp = MagicMock(status=410)
+    build_mock.return_value.events.return_value.delete.return_value.execute.side_effect = (
+        HttpError(resp, b"deleted")
+    )
+    assert delete_event_by_id("cal", None, "x") is True

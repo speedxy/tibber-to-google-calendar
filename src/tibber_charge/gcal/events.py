@@ -7,6 +7,12 @@ from google.oauth2.service_account import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
+from tibber_charge.localtime import timezone_name, to_local
+
+
+# HTTP-Status für "Termin gibt es nicht mehr": 404 nie da gewesen, 410 schon gelöscht.
+_GONE = (404, 410)
+
 
 def create_event(
     start_time: datetime,
@@ -16,15 +22,23 @@ def create_event(
     creds: Credentials,
     description: str = "",
     reminders_minutes: list[int] | None = None,
+    color_id: str | None = None,
 ) -> str | None:
     """Erstellt einen Google-Kalendereintrag und gibt die Event-ID zurück.
 
     Standardmäßig werden keine Erinnerungen gesetzt (auch keine Kalender-
     Defaults). Über `reminders_minutes` können Popup-Erinnerungen in
-    Minuten vor dem Start angegeben werden.
+    Minuten vor dem Start angegeben werden. `color_id` setzt die
+    Google-Kalenderfarbe des Termins (Ampel, siehe `price_events_sync`).
+
+    Start und Ende werden in die lokale Zeitzone (`localtime`) umgerechnet,
+    damit der Termin nicht in GMT angelegt wird.
 
     Returnt die Event-ID bei Erfolg, sonst None.
     """
+    start_time = to_local(start_time)
+    end_time = to_local(end_time)
+    tz_name = timezone_name()
     try:
         service = build("calendar", "v3", credentials=creds)
         overrides = [
@@ -34,10 +48,12 @@ def create_event(
         event = {
             "summary": summary,
             "description": description,
-            "start": {"dateTime": start_time.isoformat(), "timeZone": "UTC"},
-            "end": {"dateTime": end_time.isoformat(), "timeZone": "UTC"},
+            "start": {"dateTime": start_time.isoformat(), "timeZone": tz_name},
+            "end": {"dateTime": end_time.isoformat(), "timeZone": tz_name},
             "reminders": {"useDefault": False, "overrides": overrides},
         }
+        if color_id:
+            event["colorId"] = color_id
         result = service.events().insert(calendarId=calendar_id, body=event).execute()
 
         start_str = start_time.strftime("%d.%m. %H:%M")
@@ -114,8 +130,8 @@ def delete_events_matching(
             logging.info(f"🗑️ Gelöscht: {event.get('summary', eid)}")
             deleted += 1
         except HttpError as error:
-            if getattr(error, "resp", None) is not None and error.resp.status == 404:
-                logging.info(f"ℹ️ Event {eid} bereits weg (404).")
+            if getattr(error, "resp", None) is not None and error.resp.status in _GONE:
+                logging.info(f"ℹ️ Event {eid} bereits weg ({error.resp.status}).")
                 deleted += 1
             else:
                 logging.error(f"❌ Delete fehlgeschlagen für {eid}: {error}")
@@ -154,8 +170,8 @@ def delete_event_by_id(
 ) -> bool:
     """Löscht ein einzelnes Event per ID. Liefert True bei Erfolg, False sonst.
 
-    404-Fehler (Event existiert nicht mehr) gelten als Erfolg — der Endzustand
-    ist erreicht.
+    404/410-Fehler (Event existiert nicht mehr bzw. wurde schon gelöscht)
+    gelten als Erfolg — der Endzustand ist erreicht.
     """
     try:
         service = build("calendar", "v3", credentials=creds)
@@ -163,8 +179,8 @@ def delete_event_by_id(
         logging.info(f"🗑️ Gelöscht: {event_id}")
         return True
     except HttpError as error:
-        if error.resp.status == 404:
-            logging.info(f"ℹ️ Event {event_id} existiert nicht mehr (404) — überspringe.")
+        if error.resp.status in _GONE:
+            logging.info(f"ℹ️ Event {event_id} existiert nicht mehr ({error.resp.status}) — überspringe.")
             return True
         logging.error(f"❌ Fehler beim Löschen Event {event_id}: {error}")
         return False

@@ -23,6 +23,10 @@ from tibber_charge.planning.types import ChargeBlock, ChargePlan
 from tibber_charge.prices.types import UnifiedPrice
 
 
+# Siehe _hash: v2 = Zwischen-SoC pro Block im Titel, v3 = lokale Zeitzone + Farbe.
+PLAN_FORMAT_VERSION = 3
+
+
 class LinearStrategy:
     name = "linear"
 
@@ -197,6 +201,9 @@ class LinearStrategy:
 
     def _hash(self, target: ChargeTarget, blocks: list[ChargeBlock]) -> str:
         h = hashlib.md5()
+        # Version erhöhen, wenn sich Titel/Beschreibung der #charging-Termine ändern,
+        # damit bestehende Termine einmalig neu geschrieben werden.
+        h.update(f"v{PLAN_FORMAT_VERSION}|".encode())
         h.update(f"{target.source_event_id}|{target.target_soc}|{target.deadline.isoformat()}".encode())
         for b in blocks:
             h.update(

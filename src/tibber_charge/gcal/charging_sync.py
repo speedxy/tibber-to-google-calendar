@@ -20,31 +20,67 @@ from tibber_charge.gcal.events import (
     list_events_matching,
     update_event_description,
 )
-from tibber_charge.planning.types import ChargeBlock, ChargePlan
+from tibber_charge.localtime import to_local
+from tibber_charge.planning.types import AUTO_PLAN_TARGET_ID, ChargeBlock, ChargePlan
 from tibber_charge.state import PlansCache
 
 
 # Horizont für Orphan-Scan: muss mindestens so weit wie Tibber+Forecast reichen.
 ORPHAN_SCAN_DAYS = 14
 
+# Kalenderfarbe der #charging-Termine (9 = Heidelbeere), hebt sie von der Preis-Ampel ab.
+CHARGING_COLOR_ID = "9"
 
-def build_charging_event_title(plan: ChargePlan, vehicle_name: str) -> str:
-    return f"🔋 Lade {vehicle_name} (⇒ {plan.target_soc}%) #charging"
+
+def soc_after_blocks(plan: ChargePlan) -> list[int]:
+    """Erwarteter SoC nach jedem Block, kumuliert in chronologischer Reihenfolge.
+
+    `kwh_needed` enthält den Puffer, deshalb wird anteilig über die kWh
+    gerechnet statt über die Akkukapazität. Der letzte Block eines
+    machbaren Plans endet exakt auf `target_soc`.
+    """
+    delta = plan.target_soc - plan.current_soc
+    if plan.kwh_needed <= 0 or delta <= 0:
+        return [plan.target_soc for _ in plan.blocks]
+    socs: list[int] = []
+    cum_kwh = 0.0
+    for b in plan.blocks:
+        cum_kwh += b.expected_kwh
+        share = min(cum_kwh / plan.kwh_needed, 1.0)
+        socs.append(min(plan.target_soc, round(plan.current_soc + delta * share)))
+    if plan.feasible and socs:
+        socs[-1] = plan.target_soc
+    return socs
 
 
-def build_charging_event_description(block: ChargeBlock, plan: ChargePlan) -> str:
-    date_str = block.start.strftime("%d.%m.%Y")
-    start_str = block.start.strftime("%H:%M")
-    end_str = block.end.strftime("%H:%M")
+def build_charging_event_title(plan: ChargePlan, vehicle_name: str, soc: int | None = None) -> str:
+    """`soc` = erwarteter SoC am Blockende; ohne Angabe der Ziel-SoC."""
+    soc = plan.target_soc if soc is None else soc
+    auto = ", Auto-Planung" if plan.target_event_id == AUTO_PLAN_TARGET_ID else ""
+    return f"🔋 Lade {vehicle_name} (⇒ {soc}%{auto}) #charging"
+
+
+def build_charging_event_description(block: ChargeBlock, plan: ChargePlan, soc: int | None = None) -> str:
+    start, end = to_local(block.start), to_local(block.end)
+    date_str = start.strftime("%d.%m.%Y")
+    start_str = start.strftime("%H:%M")
+    end_str = end.strftime("%H:%M")
     forecast_note = ""
     if block.source != "tibber":
         forecast_note = f"\n⚠️ Preis ist Schätzung (Quelle: {block.source}, Konfidenz {block.confidence:.2f})"
     return (
         f"{date_str} {start_str}–{end_str}: "
-        f"{block.expected_kwh:.1f} kWh auf {plan.target_soc}% "
+        f"{block.expected_kwh:.1f} kWh auf {plan.target_soc if soc is None else soc}% "
         f"({block.expected_cost_eur:.2f} €)"
         f"{forecast_note}"
+        f"{_AUTO_PLAN_NOTE if plan.target_event_id == AUTO_PLAN_TARGET_ID else ''}"
     )
+
+
+_AUTO_PLAN_NOTE = (
+    "\nℹ️ Auto-Planung: kein #charge-Ladeziel im Preisfenster, "
+    "es wird zu den günstigsten Preisen geladen."
+)
 
 
 def build_target_description(plan: ChargePlan, vehicle_name: str) -> str:
@@ -59,9 +95,9 @@ def build_target_description(plan: ChargePlan, vehicle_name: str) -> str:
     else:
         lines.append("")
         for b in plan.blocks:
-            d = b.start.strftime("%d.%m.%Y")
-            s = b.start.strftime("%H:%M")
-            e = b.end.strftime("%H:%M")
+            d = to_local(b.start).strftime("%d.%m.%Y")
+            s = to_local(b.start).strftime("%H:%M")
+            e = to_local(b.end).strftime("%H:%M")
             tag = "" if b.source == "tibber" else f" 🔮 {b.source}"
             lines.append(
                 f"  {d} {s}–{e}: {b.expected_kwh:.1f} kWh "
@@ -168,9 +204,9 @@ def sync_charge_plans(
 
         # Neue #charging-Events erstellen
         new_children: list[str] = []
-        title = build_charging_event_title(plan, vehicle_name)
-        for block in plan.blocks:
-            description = build_charging_event_description(block, plan)
+        for block, soc in zip(plan.blocks, soc_after_blocks(plan)):
+            title = build_charging_event_title(plan, vehicle_name, soc)
+            description = build_charging_event_description(block, plan, soc)
             event_id = create_event(
                 start_time=block.start,
                 end_time=block.end,
@@ -179,6 +215,7 @@ def sync_charge_plans(
                 creds=creds,
                 description=description,
                 reminders_minutes=None,
+                color_id=CHARGING_COLOR_ID,
             )
             if event_id:
                 new_children.append(event_id)
@@ -186,7 +223,9 @@ def sync_charge_plans(
         # Description des #charge-Targets patchen
         target_description = build_target_description(plan, vehicle_name)
         target = (targets_by_id or {}).get(target_id)
-        if target is None:
+        if target_id == AUTO_PLAN_TARGET_ID:
+            pass  # kein #charge-Termin, dessen Beschreibung man patchen könnte
+        elif target is None:
             update_event_description(calendar_id, creds, target_id, target_description)
         elif target.writable:
             update_event_description(target.calendar_id or calendar_id, creds, target_id, target_description)

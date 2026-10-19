@@ -9,7 +9,7 @@ from dateutil import parser
 
 from tibber_charge.config import load_config
 from tibber_charge.gcal.auth import authenticate
-from tibber_charge.gcal.charge_targets import detect_conflicts, load_charge_targets
+from tibber_charge.gcal.charge_targets import ChargeTarget, detect_conflicts, load_charge_targets
 from tibber_charge.gcal.charging_sync import (
     discard_charging_events_for_targets,
     sync_charge_plans,
@@ -17,7 +17,8 @@ from tibber_charge.gcal.charging_sync import (
 from tibber_charge.gcal.price_events_sync import sync_forecast_events, sync_tibber_events
 from tibber_charge.hardware.homeassistant import HomeAssistantClient
 from tibber_charge.planning.linear import LinearStrategy
-from tibber_charge.planning.types import ChargePlan
+from tibber_charge.localtime import now_local, set_timezone, to_local
+from tibber_charge.planning.types import AUTO_PLAN_TARGET_ID, ChargePlan
 from tibber_charge.prices.forecast.cache import fetch_forecast_with_cache
 from tibber_charge.prices.forecast.calibration import match_observations, record_predictions
 from tibber_charge.prices.forecast.epex_predictor import EpexPredictorForecastProvider
@@ -57,6 +58,7 @@ def run(base_dir: str, log_level: int | str | None = None) -> None:
     """Hauptlauf: Tibber-Preise abrufen (mit Cache) und als #Tibber-Events im Kalender ablegen."""
     _configure_logging(log_level)
     config = load_config(base_dir)
+    set_timezone(config.timezone)
 
     try:
         with state_lock(base_dir):
@@ -92,12 +94,11 @@ def _plan_charge_targets(
     targets_by_id = {t.source_event_id: t for t in targets}
     if not targets:
         logging.info("ℹ️ Keine #charge-Ladeziele im 7-Tage-Fenster.")
-        return [], targets_by_id
-
-    logging.info(f"🔋 {len(targets)} Ladeziel(e) gefunden:")
+    else:
+        logging.info(f"🔋 {len(targets)} Ladeziel(e) gefunden:")
     for t in targets:
         car = f" [{t.car_id}]" if t.car_id else ""
-        deadline_str = t.deadline.strftime("%d.%m.%Y %H:%M")
+        deadline_str = to_local(t.deadline).strftime("%d.%m.%Y %H:%M")
         warn_str = f" ⚠️ {list(t.parse_warnings)}" if t.parse_warnings else ""
         logging.info(f"  → {t.target_soc}%{car} bis {deadline_str}{warn_str}")
 
@@ -106,6 +107,37 @@ def _plan_charge_targets(
             f"⚠️ Konflikt: zwei Ladeziele mit gleicher Deadline {a.deadline.isoformat()} — "
             f"{a.source_event_summary!r} vs {b.source_event_summary!r}"
         )
+
+    # Auto-Planung: kein offenes Ladeziel innerhalb des Preisfensters (keins
+    # da oder alle schon erreicht) → im ganzen Fenster zu den günstigsten
+    # Preisen auf auto_plan_target_soc laden. Erreichte Ziele im Fenster werden
+    # weiter (leer) geplant, Ziele hinter dem Fenster deckt der Auto-Plan ab.
+    window_end = _price_window_end(merged_prices)
+    soc = vehicle_status.soc if vehicle_status is not None else None
+    in_window = [t for t in targets if window_end is not None and t.deadline <= window_end]
+    if (
+        config.charging.auto_plan_enabled
+        and window_end is not None
+        and not any(soc is None or t.target_soc > soc for t in in_window)
+    ):
+        auto_target = ChargeTarget(
+            deadline=window_end,
+            target_soc=config.charging.auto_plan_target_soc,
+            car_id=None,
+            source_event_id=AUTO_PLAN_TARGET_ID,
+            source_event_summary="Auto-Planung",
+            calendar_id=config.google_calendar_id,
+            writable=False,
+        )
+        logging.info(
+            f"🤖 Auto-Planung: {auto_target.target_soc}% bis "
+            f"{to_local(window_end).strftime('%d.%m.%Y %H:%M')} (Ende Preisfenster)."
+        )
+        targets = in_window + [auto_target]
+        targets_by_id[AUTO_PLAN_TARGET_ID] = auto_target
+
+    if not targets:
+        return [], targets_by_id
 
     # Wenn wir keinen aktuellen SoC haben, können wir nicht planen.
     if vehicle_status is None or vehicle_status.soc is None:
@@ -134,6 +166,17 @@ def _plan_charge_targets(
     return plans, targets_by_id
 
 
+def _price_window_end(prices: list[UnifiedPrice]) -> datetime | None:
+    """Ende des beobachteten Preisfensters: Start des letzten Preises + Rasterabstand."""
+    if not prices:
+        return None
+    starts = sorted(parser.isoparse(p.startsAt) for p in prices)
+    step = starts[-1] - starts[-2] if len(starts) > 1 else timedelta(hours=1)
+    if step <= timedelta(0) or step > timedelta(hours=1):
+        step = timedelta(hours=1)
+    return starts[-1] + step
+
+
 def _log_plan(target, plan: ChargePlan) -> None:
     """Mehrzeiliges INFO-Log mit dem Plan."""
     target_label = f"{target.target_soc}%"
@@ -141,14 +184,14 @@ def _log_plan(target, plan: ChargePlan) -> None:
         target_label += f" [{target.car_id}]"
     feasibility = "✅ machbar" if plan.feasible else "⚠️ NICHT machbar"
     logging.info(
-        f"📋 Plan für {target_label} bis {plan.deadline.strftime('%d.%m. %H:%M')}: "
+        f"📋 Plan für {target_label} bis {to_local(plan.deadline).strftime('%d.%m. %H:%M')}: "
         f"SoC {plan.current_soc}→{plan.target_soc}% ({plan.kwh_needed:.1f} kWh), "
         f"{plan.cycles} Block(s), {plan.total_cost_eur:.2f}€ erwartet — {feasibility}"
     )
     for b in plan.blocks:
         forecast_flag = "" if b.source == "tibber" else f" 🔮 {b.source}"
         logging.info(
-            f"  ⚡ {b.start.strftime('%d.%m. %H:%M')} - {b.end.strftime('%H:%M')}: "
+            f"  ⚡ {to_local(b.start).strftime('%d.%m. %H:%M')} - {to_local(b.end).strftime('%H:%M')}: "
             f"{b.expected_kwh:.1f} kWh @ {b.price_eur_per_kwh*100:.1f}ct/kWh "
             f"= {b.expected_cost_eur:.2f}€{forecast_flag}"
         )
@@ -157,7 +200,7 @@ def _log_plan(target, plan: ChargePlan) -> None:
     # WARNING nur, wenn das Ziel nicht erreichbar ist.
     if not plan.feasible:
         logging.warning(
-            f"⚠️ Ladeziel {target_label} bis {plan.deadline.strftime('%d.%m. %H:%M')} "
+            f"⚠️ Ladeziel {target_label} bis {to_local(plan.deadline).strftime('%d.%m. %H:%M')} "
             f"ist mit den verfügbaren Slots NICHT erreichbar."
         )
     log = logging.warning if not plan.feasible else logging.info
@@ -167,7 +210,7 @@ def _log_plan(target, plan: ChargePlan) -> None:
 
 def _run_locked(base_dir: str, config) -> None:
     state = load_state(base_dir)
-    now = datetime.now().astimezone()
+    now = now_local()
 
     tibber_prices = fetch_with_cache(state, config.tibber_api_key, now)
     forecast_prices, forecast_was_fresh = fetch_forecast_with_cache(state, config, now)
@@ -399,7 +442,7 @@ def _drive_charging(config, state, plans: list[ChargePlan], now: datetime) -> No
             if active_block_info:
                 plan, block = active_block_info
                 logging.info(
-                    f"🔌 Wallbox EIN (Ziel {plan.target_soc}%, Block bis {block.end.strftime('%H:%M')}, "
+                    f"🔌 Wallbox EIN (Ziel {plan.target_soc}%, Block bis {to_local(block.end).strftime('%H:%M')}, "
                     f"@ {block.price_eur_per_kwh*100:.1f}ct/kWh)"
                 )
             else:

@@ -178,7 +178,7 @@ Das Skript schaltet keinen Hardware-Befehl direkt. Es setzt einen `input_boolean
 | `input_boolean.tibber_charging_control` („Tibber: Ladesteuerung aktiv") | du | `on` = das Skript steuert die Wallbox. `off` = Wallbox verhält sich wie ohne Skript. Umschalten auf `off` gibt die Wallbox sofort frei (**„Sofort laden"**) |
 | `input_datetime.tibber_last_heartbeat` („Tibber: letzter Heartbeat") | das Skript | Zeitpunkt des letzten Laufs, für den Notaus |
 
-**Achtung:** Bei aktiver Ladesteuerung ist die Wallbox gesperrt, solange kein Ladeblock geplant ist. Ohne `#charge`-Termin lädt das Auto dann nicht. Zum spontanen Laden die Ladesteuerung ausschalten.
+**Achtung:** Bei aktiver Ladesteuerung ist die Wallbox gesperrt, solange kein Ladeblock geplant ist. Gibt es im Preisfenster (Tibber + Prognose) keinen offenen `#charge`-Termin (keiner da oder alle schon erreicht), plant die **Auto-Planung** das Laden auf 100 % zu den günstigsten Preisen im ganzen Fenster (`CHARGING.auto_plan_enabled`, `auto_plan_target_soc`). Zum spontanen Laden die Ladesteuerung ausschalten.
 
 **Schritt 1: Token holen**
 * In HA: **Profil → Sicherheit → Langlebige Zugangstoken → Token erstellen**.
@@ -359,11 +359,12 @@ Komplettes `config.json`-Beispiel findest du in `config.example.json`. Die wicht
 |-------|---------|-----|
 | `TIBBER_API_KEY` | ja | Token aus Tibber Developer |
 | `GOOGLE_CALENDAR_ID` | ja | ID des Ziel-Kalenders |
+| `TIMEZONE` | nein | Zeitzone der Kalendertermine (Default `Europe/Berlin`), unabhängig von der Server-Zeitzone |
 | `FORECAST` | nein | `provider` (Default `epex_predictor`), `fallback_provider` (Default `open_meteo`), `region` (Default `DE`), Open-Meteo-Koordinaten (Default Lübeck), Horizont, Timeout. `enabled=false` → kein Forecast (Tibber-only, wie Ursprungsversion). `calendar_events_enabled=false` → Forecast nur für Planung, keine `#Vorhersage`-Events |
 | `TIBBER_DATA_API` | nein | OAuth-Client (`client_id`, `client_secret`, `redirect_uri`) für den Fahrzeug-Akkustand über Tibber |
 | `VEHICLE` | nein | Provider (`tibber`, `tessie` oder `manual`), `tibber_vehicle_id` bzw. VIN+Token, Batteriekapazität |
 | `WALLBOX` | nein | `gross_kw` / `net_kw` deiner Wallbox (Default 11/10) |
-| `CHARGING` | nein | Puffer, Slot-Länge, Cycle-Warnung, `target_calendar_ids` (Kalender, in denen nach `#charge`-Ladezielen gesucht wird; Default nur `GOOGLE_CALENDAR_ID`) |
+| `CHARGING` | nein | Puffer, Slot-Länge, Cycle-Warnung, `target_calendar_ids` (Kalender, in denen nach `#charge`-Ladezielen gesucht wird; Default nur `GOOGLE_CALENDAR_ID`), `auto_plan_enabled` / `auto_plan_target_soc` (Auto-Planung, Default an / 100 %) |
 | `HOMEASSISTANT` | nein | Default `enabled=false`. Mit Steuerung: URL+Token+Entity-IDs |
 
 Geheimnisse (`config.json`, `service_account.json`, `tibber_data_token.json`) sind via `.gitignore` ausgeschlossen.
@@ -467,9 +468,9 @@ Das Skript erstellt vier Event-Typen, alle mit Hashtags zur Identifikation:
 
 | Hashtag | Inhalt | Wann |
 |---------|--------|------|
-| `#Tibber` ⚡ | Stündliche Preis-Perioden (CHEAP/EXPENSIVE/NEGATIVE) | Tag 0–1, bei jedem Lauf neu erzeugt |
-| `#Vorhersage` 🔮 | Geschätzte Preis-Perioden aus der Preisprognose | Tag 2–7, zweimal täglich aktualisiert |
-| `#charging` 🔋 | Konkrete Lade-Blöcke (kommen aus Plänen) | nur bei vorhandenen `#charge`-Zielen |
+| `#Tibber` | Preis-Perioden als Ampel: 🟢 günstig, 🟡 normal, 🔴 teuer (auch als Terminfarbe) | Tag 0–1, neu bei geänderten Preisen |
+| `#Vorhersage` | Geschätzte Preis-Perioden aus der Preisprognose, gleiche Ampel mit „(Prognose)“ | Tag 2–7, zweimal täglich aktualisiert |
+| `#charging` 🔋 | Konkrete Lade-Blöcke (kommen aus Plänen), Titel zeigt den erwarteten Akkustand am Blockende | bei `#charge`-Zielen oder Auto-Planung |
 | `#charge` (Input) | Du legst diese an. Skript überschreibt nur Description | Nutzer-gesteuert |
 
 Negative-Preis-Stunden bekommen einen Popup-Reminder (30 min vorher + zum Start). Andere Events sind reminderlos.

@@ -27,7 +27,7 @@ pytest tests/                          # runs the full suite
 pytest tests/test_merger.py -v         # single file
 ```
 
-`tests/conftest.py` injects `src/` into `sys.path`, so no `pip install -e .` needed. Currently 244 tests covering multi-calendar charge targets, merger, EpexPredictor provider + fallback, self-learning price mapping, UnifiedPrice, GSI mapping, penalty curve, both Corrently and Open-Meteo providers (with `responses` HTTP mock), forecast cache lifecycle, dynamic levels, calibration logging (record/match/trim + meta-features), manual + Tessie + Tibber vehicle providers, vehicle cache lifecycle, LinearStrategy planning (incl. 15-min sub-slot expansion + partial allocation), charging sync, Tibber + Vorhersage hash-diff sync (incl. orphan-cleanup auch im Steady-State), gcal events pagination, Tibber day-rollover (yesterday-Cache), Home Assistant client (incl. get_state), `_drive_charging` logic, wallbox plug sensor override, config parsing and the Tibber Data API client (PKCE, token refresh, 401 retry).
+`tests/conftest.py` injects `src/` into `sys.path`, so no `pip install -e .` needed. Currently 267 tests covering multi-calendar charge targets, merger, EpexPredictor provider + fallback, self-learning price mapping, UnifiedPrice, GSI mapping, penalty curve, both Corrently and Open-Meteo providers (with `responses` HTTP mock), forecast cache lifecycle, dynamic levels, calibration logging (record/match/trim + meta-features), manual + Tessie + Tibber vehicle providers, vehicle cache lifecycle, LinearStrategy planning (incl. 15-min sub-slot expansion + partial allocation), charging sync, Tibber + Vorhersage hash-diff sync (incl. orphan-cleanup auch im Steady-State), gcal events pagination, Tibber day-rollover (yesterday-Cache), Home Assistant client (incl. get_state), `_drive_charging` logic, wallbox plug sensor override, config parsing and the Tibber Data API client (PKCE, token refresh, 401 retry).
 
 ## Repo layout
 
@@ -105,14 +105,14 @@ Single-purpose script, no framework, no web server, no persistence — each invo
    On HTTP/network errors, backoff is applied and the cached prices are returned. On parse errors (unexpected response shape), no backoff — same cache returned.
 4. Saves the state back to disk (even if Tibber failed — the backoff/error fields belong in state).
 5. If the cache is empty (first run + Tibber down), the calendar sync is skipped — the script does **not** wipe the calendar when it has nothing to put back.
-6. Groups consecutive hourly prices into contiguous periods via `group_price_periods`. Levels: `NEGATIVE` (any hour with `total < 0`, overrides Tibber's own level), `CHEAP`, `VERY_CHEAP`, `EXPENSIVE`, `VERY_EXPENSIVE`. `NORMAL` hours act as period terminators and produce no events. A negative-price hour is *only* in `NEGATIVE`, never also in `CHEAP`/`VERY_CHEAP` — this is deliberate; don't "fix" it.
+6. Groups consecutive hourly prices into contiguous periods via `group_price_periods`. Levels: `NEGATIVE` (any hour with `total < 0`, overrides Tibber's own level), `VERY_CHEAP`, `CHEAP`, `NORMAL`, `EXPENSIVE`, `VERY_EXPENSIVE`. Seit der Ampel (2026-10-19) bildet auch `NORMAL` eigene Perioden (gelb), vorher war es nur Trenner. A negative-price hour is *only* in `NEGATIVE`, never also in `CHEAP`/`VERY_CHEAP` — this is deliberate; don't "fix" it.
 7. Deletes all existing events in the Tibber data's time range whose summary contains `#Tibber`, then inserts fresh events. The `#Tibber` tag in the event summary is the idempotency key — do not change it without also updating the delete filter in `delete_events_matching` (`src/tibber_charge/gcal/events.py`). Note: every run still does delete+recreate — Hash-based diffing comes in Phase 6.
-8. Event titles encode the price range and level via `_build_tibber_event()` in `main.py`, e.g. `⚡ Niedriger Strompreis: 12.3ct - 15.4ct [CHEAP] #Tibber`. Prices are stored in cents (`total * 100`). Title prefix: `Negativer Strompreis` for `NEGATIVE`, `Niedriger Strompreis` for `CHEAP`/`VERY_CHEAP`, else `Strompreis`.
+8. **Ampel**: Titel + Kalenderfarbe kommen aus `TRAFFIC_LIGHT` in `gcal/price_events_sync.py`: 🟢 Negativ/Sehr günstig (colorId 10), 🟢 Günstig (2), 🟡 Normal (5), 🔴 Teuer (6), 🔴 Sehr teuer (11). Beispiel `🟢 Günstig: 12.3-15.4ct #Tibber`. Prices are stored in cents (`total * 100`). Bei Änderungen an Titel/Beschreibung/Farbe `EVENT_FORMAT_VERSION` erhöhen, sonst bleiben alte Termine wegen Hash-Gleichheit stehen. `#charging`-Termine haben colorId 9.
 9. **Reminders**: only `NEGATIVE` events get popup reminders (30 min before + at start). All other events are created with `useDefault: False` and no overrides — this is intentional to keep the calendar quiet despite filling it with events. Pass `reminders_minutes=[...]` to `create_event` to opt in per call.
 
 `gcal/auth.py` authenticates via a Service Account JSON (`service_account.json`), scope `calendar.events`. The service account email must be shared on the target calendar with "Make changes to events" permission — failures here surface as 403s from the Google API, not auth errors.
 
-Event times are written with `timeZone: 'UTC'` while `startsAt` from Tibber is already timezone-aware ISO (typically with a CET/CEST offset). `isoformat()` preserves the offset, so events display correctly in the calendar despite the `'UTC'` label.
+**Zeitzone**: `create_event` rechnet Start/Ende über `tibber_charge/localtime.py` in die konfigurierte Zeitzone um (`TIMEZONE` in `config.json`, Standard `Europe/Berlin`) und setzt sie als `timeZone`. Vorher stand dort `'UTC'`, die Termine erschienen in GMT. `main.run` ruft `set_timezone()`, `now` ist `now_local()`; Beschreibungen und Logs formatieren Zeiten mit `to_local()`, damit Prognose-/Ladezeiten nicht in Server-TZ erscheinen.
 
 ## Forecast layer
 
@@ -147,7 +147,7 @@ Output: MAE and median bias overall, bucketed by forecast horizon (36 h / 48 h /
 
 PR 3 writes forecast events to the calendar with the tag `#Vorhersage`:
 
-- **Title**: `🔮 Niedriger Strompreis (Schätzung): 18.0ct - 22.0ct [CHEAP] #Vorhersage`. Prefix mirrors Tibber but with "(Schätzung)" suffix and 🔮 instead of ⚡ to make uncertainty visually obvious.
+- **Title**: `🟢 Günstig (Prognose): ~18.0-22.0ct #Vorhersage`. Gleiche Ampel wie Tibber, "(Prognose)" + "~" kennzeichnen die Unsicherheit.
 - **Description**: explicit warning, source name (`open_meteo` / `corrently`), generation timestamp, confidence range, and per-hour breakdown showing raw price and risk premium separately.
 - **No reminders, ever**. Forecast is too uncertain to wake you up — not even at NEGATIVE.
 - **Level via `apply_dynamic_levels(forecast_prices)` before grouping**: quantile-based on the *current forecast distribution*, not on Tibber's absolute thresholds. So Q20 cheapest hours → VERY_CHEAP, Q90+ → VERY_EXPENSIVE.
@@ -171,6 +171,8 @@ For each `#charge` target the script computes a `ChargePlan` and persists it to 
 7. `cycles = len(blocks)`. If > `max_cycles_warning` (default 3) → warning in `plan.warnings`.
 8. `plan_hash`: MD5 of `target_event_id | target_soc | deadline | blocks(start,end,price)`. Stable across runs when inputs don't change — Phase 6 uses this to skip calendar writes when the plan is unchanged.
 
+**Auto-Planung** (`main._plan_charge_targets`): Liegt kein offenes `#charge`-Ziel (keins da oder alle schon erreicht, `target_soc <= SoC`) mit Deadline innerhalb des Preisfensters (Ende = letzter Preis aus Tibber + Prognose, `_price_window_end`), plant das Skript ein Pseudo-Ziel `AUTO_PLAN_TARGET_ID` mit `CHARGING.auto_plan_target_soc` (Default 100) bis Fensterende, also immer zu den günstigsten Preisen. Ziele hinter dem Fenster deckt der Auto-Plan mit ab und werden dann nicht separat geplant. Abschaltbar mit `CHARGING.auto_plan_enabled=false`. Titel bekommt „Auto-Planung“, es wird keine Terminbeschreibung gepatcht (`writable=False`). Erreichte Ziele im Fenster werden zusätzlich (leer) geplant, damit ihre Beschreibung aktuell bleibt.
+
 **Block-bonus / contiguity preference** is deliberately not implemented in V1. The cycle-counter warning covers the symptom; algorithmic clustering can come later if needed.
 
 **Forecast warning**: if >50 % of planned kWh comes from forecast (non-Tibber) slots, a warning is added to the plan — user knows the cost estimate is speculative.
@@ -186,7 +188,7 @@ Config:
 
 Phase 6 turns `ChargePlan`s into calendar artifacts:
 
-1. **`#charging` events** — one per `ChargeBlock`. Title: `🔋 Lade {vehicle_name} (⇒ {target_soc}%) #charging`. Description: `DD.MM.YYYY HH:MM bis HH:MM: X.X kW auf X% (Y.YY €)`. Forecast-sourced blocks add a "Schätzung"-warning in description.
+1. **`#charging` events** — one per `ChargeBlock`. Title: `🔋 Lade {vehicle_name} (⇒ {soc}%) #charging`, wobei `soc` der erwartete SoC am Blockende ist (`soc_after_blocks`, kumuliert anteilig über `kwh_needed`; letzter Block eines machbaren Plans = `target_soc`). Description: `DD.MM.YYYY HH:MM bis HH:MM: X.X kWh auf X% (Y.YY €)`. Bei Formatänderungen `PLAN_FORMAT_VERSION` in `planning/linear.py` erhöhen, sonst bleiben alte Termine wegen Hash-Gleichheit stehen. Forecast-sourced blocks add a "Schätzung"-warning in description.
 2. **`#charge` target description** patched (not the title — the title is the user's input). Description gets the full plan summary: per-block lines, total cost, cycle count, warnings.
 
 **Hash diffing** (`gcal/charging_sync.sync_charge_plans`):
@@ -196,7 +198,7 @@ Phase 6 turns `ChargePlan`s into calendar artifacts:
 - **Orphan cleanup** — targets in `state.plans` but no longer in current plans (e.g., user deleted the `#charge` event) → delete their old children.
 - **Discard path** — if no plans at all this run (no targets, or no SoC), call `discard_charging_events_for_targets` to clean up all known children.
 
-**Event IDs are now tracked** in `state.plans.by_target[id].child_event_ids`. `create_event()` returns the Google Calendar event ID; `delete_event_by_id()` deletes by exact ID (404 = no-op success); `update_event_description()` patches only the description without touching title/time/reminders.
+**Event IDs are now tracked** in `state.plans.by_target[id].child_event_ids`. `create_event()` returns the Google Calendar event ID; `delete_event_by_id()` deletes by exact ID (404/410 = no-op success); `update_event_description()` patches only the description without touching title/time/reminders.
 
 **Orphan-Cleanup (vor Sync):** `cleanup_untracked_charging_events` scannt einmal pro Lauf alle `#charging`-Events im 14-Tage-Fenster und löscht alle, deren ID nicht in `state.plans.by_target` als `child_event_ids` getrackt ist. Schützt gegen Duplikate, wenn `state.json` verloren ging (manuelles `rm`, Schema-Bump, Crash) oder ein vorheriger Delete fehlschlug. Kostet einen List-Call pro Lauf — vernachlässigbar gegen den Schutz-Wert.
 

@@ -12,6 +12,7 @@ from tibber_charge.gcal.charging_sync import (
     build_target_description,
     cleanup_untracked_charging_events,
     discard_charging_events_for_targets,
+    soc_after_blocks,
     sync_charge_plans,
 )
 from tibber_charge.planning.types import ChargeBlock, ChargePlan
@@ -65,6 +66,31 @@ def test_charging_description_enthaelt_block_daten():
     # kWh prominent, kein irreführendes kW im Block-String (Wallbox-Max ≠ Block-Average)
     assert "20.0 kWh auf 80%" in desc  # 2h * 10kW = 20 kWh
     assert "3.00" in desc  # 2h * 10kWh * 0.15€ = 3.00€
+
+
+def test_soc_after_blocks_steigt_kumuliert_bis_ziel():
+    # 10% → 80% mit 42 kWh Bedarf, zwei Blöcke à 10 kWh + ein Rest-Block à 22 kWh
+    p = _plan(blocks=(_block(0), _block(2), _block(4, hours=2)))
+    p = ChargePlan(**{**p.__dict__, "blocks": p.blocks[:2] + (
+        ChargeBlock(**{**p.blocks[2].__dict__, "expected_kwh": 22.0}),)})
+    assert soc_after_blocks(p) == [27, 43, 80]
+
+
+def test_soc_after_blocks_unmachbar_bleibt_unter_ziel():
+    p = _plan(blocks=(_block(0), _block(1)), feasible=False)  # 20 von 42 kWh
+    socs = soc_after_blocks(p)
+    assert socs[-1] < 80
+    assert socs == sorted(socs)
+
+
+def test_sync_titel_zeigt_zwischen_soc():
+    p = _plan(blocks=(_block(0), _block(2)))
+    with patch("tibber_charge.gcal.charging_sync.list_events_matching", return_value=[]), \
+         patch("tibber_charge.gcal.charging_sync.create_event", return_value="id") as ce, \
+         patch("tibber_charge.gcal.charging_sync.update_event_description"):
+        sync_charge_plans("cal", None, PlansCache(), [p], "Auto", _now())
+    titles = [c.kwargs["summary"] for c in ce.call_args_list]
+    assert titles == ["🔋 Lade Auto (⇒ 27%) #charging", "🔋 Lade Auto (⇒ 80%) #charging"]
 
 
 def test_charging_description_forecast_zeigt_warnung():

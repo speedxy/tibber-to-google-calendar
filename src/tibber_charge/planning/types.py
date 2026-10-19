@@ -5,6 +5,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 
+# Pseudo-Event-ID des Auto-Plans (kein #charge-Termin im Preisfenster).
+AUTO_PLAN_TARGET_ID = "auto-plan"
+
+
 @dataclass(frozen=True)
 class ChargeBlock:
     """Ein zusammenhängender Lade-Block."""
