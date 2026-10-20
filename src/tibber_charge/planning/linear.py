@@ -23,8 +23,9 @@ from tibber_charge.planning.types import ChargeBlock, ChargePlan
 from tibber_charge.prices.types import UnifiedPrice
 
 
-# Siehe _hash: v2 = Zwischen-SoC pro Block im Titel, v3 = lokale Zeitzone + Farbe.
-PLAN_FORMAT_VERSION = 3
+# Siehe _hash: v2 = Zwischen-SoC pro Block im Titel, v3 = lokale Zeitzone + Farbe,
+# v4 = Preise im Titel und Stundenpreise in der Beschreibung.
+PLAN_FORMAT_VERSION = 4
 
 
 class LinearStrategy:
@@ -189,6 +190,11 @@ class LinearStrategy:
         source = next(iter(sources)) if len(sources) == 1 else "mixed"
         # Confidence: min im Run (vorsichtig)
         confidence = min(p.confidence for _, p in run)
+        # Stundenpreise für die Anzeige; Sub-Slots einer Stunde teilen sich den Preis.
+        # Zeitpunkt = erster Sub-Slot der Stunde im Block (Block kann um :30 starten).
+        hourly: dict[str, tuple[datetime, float, str]] = {}
+        for ts, p in run:
+            hourly.setdefault(p.startsAt, (ts, p.total, p.source))
         return ChargeBlock(
             start=start,
             end=end,
@@ -197,6 +203,7 @@ class LinearStrategy:
             price_eur_per_kwh=weighted_price,
             source=source,
             confidence=confidence,
+            hourly_prices=tuple(hourly.values()),
         )
 
     def _hash(self, target: ChargeTarget, blocks: list[ChargeBlock]) -> str:

@@ -27,7 +27,7 @@ pytest tests/                          # runs the full suite
 pytest tests/test_merger.py -v         # single file
 ```
 
-`tests/conftest.py` injects `src/` into `sys.path`, so no `pip install -e .` needed. Currently 267 tests covering multi-calendar charge targets, merger, EpexPredictor provider + fallback, self-learning price mapping, UnifiedPrice, GSI mapping, penalty curve, both Corrently and Open-Meteo providers (with `responses` HTTP mock), forecast cache lifecycle, dynamic levels, calibration logging (record/match/trim + meta-features), manual + Tessie + Tibber vehicle providers, vehicle cache lifecycle, LinearStrategy planning (incl. 15-min sub-slot expansion + partial allocation), charging sync, Tibber + Vorhersage hash-diff sync (incl. orphan-cleanup auch im Steady-State), gcal events pagination, Tibber day-rollover (yesterday-Cache), Home Assistant client (incl. get_state), `_drive_charging` logic, wallbox plug sensor override, config parsing and the Tibber Data API client (PKCE, token refresh, 401 retry).
+`tests/conftest.py` injects `src/` into `sys.path`, so no `pip install -e .` needed. Currently 271 tests covering multi-calendar charge targets, merger, EpexPredictor provider + fallback, self-learning price mapping, UnifiedPrice, GSI mapping, penalty curve, both Corrently and Open-Meteo providers (with `responses` HTTP mock), forecast cache lifecycle, dynamic levels, calibration logging (record/match/trim + meta-features), manual + Tessie + Tibber vehicle providers, vehicle cache lifecycle, LinearStrategy planning (incl. 15-min sub-slot expansion + partial allocation), charging sync, Tibber + Vorhersage hash-diff sync (incl. orphan-cleanup auch im Steady-State), gcal events pagination, Tibber day-rollover (yesterday-Cache), Home Assistant client (incl. get_state), `_drive_charging` logic, wallbox plug sensor override, config parsing and the Tibber Data API client (PKCE, token refresh, 401 retry).
 
 ## Repo layout
 
@@ -188,7 +188,7 @@ Config:
 
 Phase 6 turns `ChargePlan`s into calendar artifacts:
 
-1. **`#charging` events** — one per `ChargeBlock`. Title: `🔋 Lade {vehicle_name} (⇒ {soc}%) #charging`, wobei `soc` der erwartete SoC am Blockende ist (`soc_after_blocks`, kumuliert anteilig über `kwh_needed`; letzter Block eines machbaren Plans = `target_soc`). Description: `DD.MM.YYYY HH:MM bis HH:MM: X.X kWh auf X% (Y.YY €)`. Bei Formatänderungen `PLAN_FORMAT_VERSION` in `planning/linear.py` erhöhen, sonst bleiben alte Termine wegen Hash-Gleichheit stehen. Forecast-sourced blocks add a "Schätzung"-warning in description.
+1. **`#charging` events** — one per `ChargeBlock`. Title: `🔋 Lade {vehicle_name} (⇒ {soc}%): {preisspanne} #charging`, Preisspanne wie bei `#Tibber` in ct, bei Schätzungen mit `~` (`block_price_range`); die Beschreibung listet die Stundenpreise aus `ChargeBlock.hourly_prices` (ebenfalls `~` bei Schätzung). `soc` ist der erwartete SoC am Blockende (`soc_after_blocks`, kumuliert anteilig über `kwh_needed`; letzter Block eines machbaren Plans = `target_soc`). Description: `DD.MM.YYYY HH:MM bis HH:MM: X.X kWh auf X% (Y.YY €)`. Bei Formatänderungen `PLAN_FORMAT_VERSION` in `planning/linear.py` erhöhen, sonst bleiben alte Termine wegen Hash-Gleichheit stehen. Forecast-sourced blocks add a "Schätzung"-warning in description.
 2. **`#charge` target description** patched (not the title — the title is the user's input). Description gets the full plan summary: per-block lines, total cost, cycle count, warnings.
 
 **Hash diffing** (`gcal/charging_sync.sync_charge_plans`):

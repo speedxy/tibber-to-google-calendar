@@ -90,7 +90,7 @@ def test_sync_titel_zeigt_zwischen_soc():
          patch("tibber_charge.gcal.charging_sync.update_event_description"):
         sync_charge_plans("cal", None, PlansCache(), [p], "Auto", _now())
     titles = [c.kwargs["summary"] for c in ce.call_args_list]
-    assert titles == ["🔋 Lade Auto (⇒ 27%) #charging", "🔋 Lade Auto (⇒ 80%) #charging"]
+    assert titles == ["🔋 Lade Auto (⇒ 27%): 20.0ct #charging", "🔋 Lade Auto (⇒ 80%): 20.0ct #charging"]
 
 
 def test_charging_description_forecast_zeigt_warnung():

@@ -53,11 +53,28 @@ def soc_after_blocks(plan: ChargePlan) -> list[int]:
     return socs
 
 
-def build_charging_event_title(plan: ChargePlan, vehicle_name: str, soc: int | None = None) -> str:
-    """`soc` = erwarteter SoC am Blockende; ohne Angabe der Ziel-SoC."""
+def _is_estimate(source: str) -> bool:
+    return source != "tibber"
+
+
+def block_price_range(block: ChargeBlock) -> str:
+    """Preisspanne des Blocks in ct wie bei #Tibber, Schätzungen mit "~"."""
+    prices = block.hourly_prices or ((block.start, block.price_eur_per_kwh, block.source),)
+    values = [round(total * 100, 1) for _, total, _ in prices]
+    lo, hi = min(values), max(values)
+    text = f"{lo:.1f}ct" if lo == hi else f"{lo:.1f}-{hi:.1f}ct"
+    return f"~{text}" if any(_is_estimate(src) for _, _, src in prices) else text
+
+
+def build_charging_event_title(
+    plan: ChargePlan, vehicle_name: str, soc: int | None = None, block: ChargeBlock | None = None,
+) -> str:
+    """`soc` = erwarteter SoC am Blockende; ohne Angabe der Ziel-SoC.
+    Mit `block` steht dessen Preisspanne im Titel."""
     soc = plan.target_soc if soc is None else soc
     auto = ", Auto-Planung" if plan.target_event_id == AUTO_PLAN_TARGET_ID else ""
-    return f"🔋 Lade {vehicle_name} (⇒ {soc}%{auto}) #charging"
+    price = f": {block_price_range(block)}" if block is not None else ""
+    return f"🔋 Lade {vehicle_name} (⇒ {soc}%{auto}){price} #charging"
 
 
 def build_charging_event_description(block: ChargeBlock, plan: ChargePlan, soc: int | None = None) -> str:
@@ -74,11 +91,23 @@ def build_charging_event_description(block: ChargeBlock, plan: ChargePlan, soc: 
         f"({block.expected_cost_eur:.2f} €)"
         f"{forecast_note}"
         f"{_AUTO_PLAN_NOTE if plan.target_event_id == AUTO_PLAN_TARGET_ID else ''}"
+        f"{_hourly_lines(block)}"
     )
 
 
+def _hourly_lines(block: ChargeBlock) -> str:
+    """Stundenpreise wie in der #Tibber-Beschreibung, Schätzungen mit "~"."""
+    if not block.hourly_prices:
+        return ""
+    lines = [
+        f"{to_local(ts).strftime('%H:%M')}: {'~' if _is_estimate(src) else ''}{total * 100:.1f}ct"
+        for ts, total, src in block.hourly_prices
+    ]
+    return "\n\n" + "\n".join(lines)
+
+
 _AUTO_PLAN_NOTE = (
-    "\nℹ️ Auto-Planung: kein #charge-Ladeziel im Preisfenster, "
+    "\nℹ️ Auto-Planung: kein offenes #charge-Ladeziel im Preisfenster, "
     "es wird zu den günstigsten Preisen geladen."
 )
 
@@ -205,7 +234,7 @@ def sync_charge_plans(
         # Neue #charging-Events erstellen
         new_children: list[str] = []
         for block, soc in zip(plan.blocks, soc_after_blocks(plan)):
-            title = build_charging_event_title(plan, vehicle_name, soc)
+            title = build_charging_event_title(plan, vehicle_name, soc, block)
             description = build_charging_event_description(block, plan, soc)
             event_id = create_event(
                 start_time=block.start,
