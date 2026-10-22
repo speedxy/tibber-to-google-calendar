@@ -250,6 +250,12 @@ Greift nur bei aktiver Ladesteuerung. Ausschalten der Ladesteuerung gibt die Wal
       event: start
       id: start
   actions:
+    # Beim HA-Start kann die Automation vor der KEBA-Integration laufen,
+    # dann fehlen keba.enable/disable noch ("unbekannte Aktion").
+    - wait_template: "{{ states('binary_sensor.keba_p30_status') not in ['unknown', 'unavailable'] }}"
+      timeout:
+        minutes: 5
+      continue_on_timeout: false
     - choose:
         - conditions:
             - condition: trigger

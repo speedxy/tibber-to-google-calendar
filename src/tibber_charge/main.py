@@ -270,7 +270,7 @@ def _run_locked(base_dir: str, config) -> None:
         # Keine aktuellen Pläne mehr (z.B. alle Targets gelöscht oder SoC unbekannt)
         # → bekannte #charging-Children aufräumen, State zurücksetzen.
         state.plans.by_target = discard_charging_events_for_targets(
-            config.google_calendar_id, creds, state.plans,
+            config.google_calendar_id, creds, state.plans, now,
         )
 
     # Phase 7: Hardware-Steuerung über Home Assistant

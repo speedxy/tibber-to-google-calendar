@@ -76,9 +76,13 @@ class LinearStrategy:
         # ganze Stunden zu blockieren.
         expanded = self._expand_to_slot_granularity(prices)
 
-        # 4) Verfügbare Slots zwischen now (auf Stundenanfang gerundet) und deadline
+        # 4) Verfügbare Slots zwischen now (auf den laufenden Slot gerundet) und deadline.
+        # Früher auf den Stundenanfang gerundet: dann zählten um 13:45 noch alle vier
+        # Viertelstunden der Stunde als Ladekapazität, obwohl nur eine übrig war.
         deadline = target.deadline
-        cutoff = now.replace(minute=0, second=0, microsecond=0)
+        cutoff = now.replace(
+            minute=now.minute - now.minute % self.slot_minutes, second=0, microsecond=0,
+        )
         available = [(ts, p) for ts, p in expanded if cutoff <= ts < deadline]
 
         if not available:

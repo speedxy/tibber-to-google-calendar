@@ -186,6 +186,34 @@ def delete_event_by_id(
         return False
 
 
+def update_event(
+    calendar_id: str,
+    creds: Credentials,
+    event_id: str,
+    end_time: datetime,
+    summary: str | None = None,
+    description: str | None = None,
+) -> bool:
+    """Patcht Ende und optional Titel/Beschreibung eines Events. Start,
+    Farbe und Erinnerungen bleiben unverändert.
+
+    Liefert True bei Erfolg.
+    """
+    body: dict = {"end": {"dateTime": to_local(end_time).isoformat(), "timeZone": timezone_name()}}
+    if summary is not None:
+        body["summary"] = summary
+    if description is not None:
+        body["description"] = description
+    try:
+        service = build("calendar", "v3", credentials=creds)
+        service.events().patch(calendarId=calendar_id, eventId=event_id, body=body).execute()
+        logging.info(f"✏️ Event angepasst: {event_id} (Ende {to_local(end_time).strftime('%d.%m. %H:%M')})")
+        return True
+    except HttpError as error:
+        logging.error(f"❌ Fehler beim Patchen Event {event_id}: {error}")
+        return False
+
+
 def update_event_description(
     calendar_id: str,
     creds: Credentials,

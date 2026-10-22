@@ -8,16 +8,16 @@ dass unveränderte Pläne **null** Calendar-API-Calls erzeugen.
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from dataclasses import replace
+from datetime import datetime, timedelta
 
 from google.oauth2.service_account import Credentials
-
-from datetime import timedelta
 
 from tibber_charge.gcal.events import (
     create_event,
     delete_event_by_id,
     list_events_matching,
+    update_event,
     update_event_description,
 )
 from tibber_charge.localtime import to_local
@@ -147,6 +147,49 @@ def build_target_description(plan: ChargePlan, vehicle_name: str) -> str:
     return "\n".join(lines)
 
 
+def _children(entry: dict) -> list[dict]:
+    """Termine eines Plans als `{id, start, end}` (ISO-Strings).
+
+    Ältere States kennen nur `child_event_ids`; dann kommen die Zeiten aus dem
+    Plan-Snapshot, sofern die Anzahl passt (sonst fehlte beim Anlegen ein
+    Termin und die Zuordnung wäre geraten). Ohne Zeiten: start/end = None.
+    """
+    if "children" in entry:
+        return list(entry["children"])
+    ids = [cid for cid in entry.get("child_event_ids") or [] if cid]
+    blocks = (entry.get("plan_snapshot") or {}).get("blocks") or []
+    if len(blocks) == len(ids):
+        return [{"id": cid, "start": b["start"], "end": b["end"]} for cid, b in zip(ids, blocks)]
+    return [{"id": cid, "start": None, "end": None} for cid in ids]
+
+
+def _is_running(child: dict, now: datetime) -> bool:
+    if not child.get("start") or not child.get("end"):
+        return False
+    return datetime.fromisoformat(child["start"]) <= now < datetime.fromisoformat(child["end"])
+
+
+def _retire_child(calendar_id: str, creds: Credentials, child: dict, now: datetime) -> None:
+    """Nimmt einen Termin aus dem Plan, ohne den Verlauf zu verlieren.
+
+    Abgelaufene Termine bleiben stehen, ein laufender wird auf `now` gekürzt,
+    künftige (und solche ohne bekannte Zeiten) werden gelöscht. Danach ist der
+    Termin nicht mehr im State; der Orphan-Scan sieht ihn nicht, weil er nur
+    Termine mit Ende nach `now` listet.
+    """
+    if not child.get("start") or not child.get("end"):
+        delete_event_by_id(calendar_id, creds, child["id"])
+        return
+    start = datetime.fromisoformat(child["start"])
+    end = datetime.fromisoformat(child["end"])
+    if end <= now:
+        return
+    if start < now:
+        update_event(calendar_id, creds, child["id"], end_time=now)
+        return
+    delete_event_by_id(calendar_id, creds, child["id"])
+
+
 def cleanup_untracked_charging_events(
     calendar_id: str,
     creds: Credentials,
@@ -226,14 +269,35 @@ def sync_charge_plans(
             f"📋 Plan-Hash für Target {target_id[:12]}... geändert "
             f"({(old_hash or 'neu')[:8]} → {plan.plan_hash[:8]}); synchronisiere."
         )
-        # Alte #charging-Children weglöschen
-        old_children: list[str] = list(existing.get("child_event_ids") or [])
-        for child_id in old_children:
-            delete_event_by_id(calendar_id, creds, child_id)
+        # Läuft gerade ein Termin und der neue Plan lädt weiter, wird dieser Termin
+        # verlängert/gekürzt statt gelöscht und neu angelegt. So bleibt sichtbar,
+        # seit wann tatsächlich geladen wird.
+        old_children = _children(existing)
+        running = next((c for c in old_children if _is_running(c, now)), None)
+        first = plan.blocks[0] if plan.blocks else None
+        if running is not None and not (first is not None and first.start <= now < first.end):
+            running = None
+        for child in old_children:
+            if child is not running:
+                _retire_child(calendar_id, creds, child, now)
 
         # Neue #charging-Events erstellen
-        new_children: list[str] = []
+        new_children: list[dict] = []
         for block, soc in zip(plan.blocks, soc_after_blocks(plan)):
+            if running is not None and block is first:
+                block = replace(block, start=datetime.fromisoformat(running["start"]))
+                title = build_charging_event_title(plan, vehicle_name, soc, block)
+                description = build_charging_event_description(block, plan, soc)
+                if update_event(
+                    calendar_id, creds, running["id"],
+                    end_time=block.end, summary=title, description=description,
+                ):
+                    new_children.append(
+                        {"id": running["id"], "start": running["start"], "end": block.end.isoformat()}
+                    )
+                    continue
+                # Patch fehlgeschlagen: neu anlegen. Den alten Termin räumt der
+                # Orphan-Scan im nächsten Lauf weg, er ist nicht mehr getrackt.
             title = build_charging_event_title(plan, vehicle_name, soc, block)
             description = build_charging_event_description(block, plan, soc)
             event_id = create_event(
@@ -247,7 +311,9 @@ def sync_charge_plans(
                 color_id=CHARGING_COLOR_ID,
             )
             if event_id:
-                new_children.append(event_id)
+                new_children.append(
+                    {"id": event_id, "start": block.start.isoformat(), "end": block.end.isoformat()}
+                )
 
         # Description des #charge-Targets patchen
         target_description = build_target_description(plan, vehicle_name)
@@ -266,7 +332,8 @@ def sync_charge_plans(
 
         new_state[target_id] = {
             "plan_hash": plan.plan_hash,
-            "child_event_ids": new_children,
+            "child_event_ids": [c["id"] for c in new_children],
+            "children": new_children,
             "plan_snapshot": plan.to_dict(),
         }
 
@@ -275,14 +342,14 @@ def sync_charge_plans(
     for orphan_id, orphan_state in plans_cache.by_target.items():
         if orphan_id in seen_targets:
             continue
-        old_children = list(orphan_state.get("child_event_ids") or [])
+        old_children = _children(orphan_state)
         if old_children:
             logging.info(
                 f"🗑️ Orphan-Target {orphan_id[:12]}... weg — räume "
                 f"{len(old_children)} hängende #charging-Events auf."
             )
-            for child_id in old_children:
-                delete_event_by_id(calendar_id, creds, child_id)
+            for child in old_children:
+                _retire_child(calendar_id, creds, child, now)
 
     return new_state
 
@@ -291,13 +358,16 @@ def discard_charging_events_for_targets(
     calendar_id: str,
     creds: Credentials,
     plans_cache: PlansCache,
+    now: datetime,
 ) -> dict[str, dict]:
-    """Löscht alle bekannten #charging-Children. Genutzt wenn keine Pläne mehr existieren
-    (z.B. weil SoC fehlt und Planung übersprungen wurde, oder alle Targets weg sind).
+    """Nimmt alle bekannten #charging-Children aus dem Plan (abgelaufene bleiben,
+    laufende werden gekürzt, künftige gelöscht). Genutzt wenn keine Pläne mehr
+    existieren (z.B. weil SoC fehlt und Planung übersprungen wurde, oder alle
+    Targets weg sind).
 
     Liefert ein leeres dict — Caller setzt damit den State zurück.
     """
-    for target_id, target_state in plans_cache.by_target.items():
-        for child_id in target_state.get("child_event_ids") or []:
-            delete_event_by_id(calendar_id, creds, child_id)
+    for target_state in plans_cache.by_target.values():
+        for child in _children(target_state):
+            _retire_child(calendar_id, creds, child, now)
     return {}

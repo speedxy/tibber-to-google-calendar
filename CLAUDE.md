@@ -27,7 +27,7 @@ pytest tests/                          # runs the full suite
 pytest tests/test_merger.py -v         # single file
 ```
 
-`tests/conftest.py` injects `src/` into `sys.path`, so no `pip install -e .` needed. Currently 271 tests covering multi-calendar charge targets, merger, EpexPredictor provider + fallback, self-learning price mapping, UnifiedPrice, GSI mapping, penalty curve, both Corrently and Open-Meteo providers (with `responses` HTTP mock), forecast cache lifecycle, dynamic levels, calibration logging (record/match/trim + meta-features), manual + Tessie + Tibber vehicle providers, vehicle cache lifecycle, LinearStrategy planning (incl. 15-min sub-slot expansion + partial allocation), charging sync, Tibber + Vorhersage hash-diff sync (incl. orphan-cleanup auch im Steady-State), gcal events pagination, Tibber day-rollover (yesterday-Cache), Home Assistant client (incl. get_state), `_drive_charging` logic, wallbox plug sensor override, config parsing and the Tibber Data API client (PKCE, token refresh, 401 retry).
+`tests/conftest.py` injects `src/` into `sys.path`, so no `pip install -e .` needed. Currently 278 tests covering multi-calendar charge targets, merger, EpexPredictor provider + fallback, self-learning price mapping, UnifiedPrice, GSI mapping, penalty curve, both Corrently and Open-Meteo providers (with `responses` HTTP mock), forecast cache lifecycle, dynamic levels, calibration logging (record/match/trim + meta-features), manual + Tessie + Tibber vehicle providers, vehicle cache lifecycle, LinearStrategy planning (incl. 15-min sub-slot expansion + partial allocation), charging sync, Tibber + Vorhersage hash-diff sync (incl. orphan-cleanup auch im Steady-State), gcal events pagination, Tibber day-rollover (yesterday-Cache), Home Assistant client (incl. get_state), `_drive_charging` logic, wallbox plug sensor override, config parsing and the Tibber Data API client (PKCE, token refresh, 401 retry).
 
 ## Repo layout
 
@@ -165,7 +165,7 @@ For each `#charge` target the script computes a `ChargePlan` and persists it to 
 1. `kwh_needed = (target_soc - current_soc) / 100 * battery_capacity_kwh * buffer_factor`. Default buffer +10 % covers BMS throttling above ~80 % and other modeling gaps.
 2. **Slot-Expansion**: Input-Preise (typischerweise stündlich von Tibber/Open-Meteo) werden auf `slot_minutes`-Granularität (Default 15 min) expandiert. Pro Stunde 4 Sub-Slots gleichen Preises — der Allokator kann damit auf 15-min-Ebene zuschneiden statt ganze Stunden zu blockieren. Native Granularität wird aus dem Spacing zwischen den ersten zwei Preisen detektiert; bei `native <= slot_minutes` keine Expansion.
 3. `slots_needed = ceil(kwh_needed / (net_kw * slot_hours))` mit `slot_hours = slot_minutes / 60`.
-4. Greedy: sort all available sub-slots between `now` (hour-floor) und `target.deadline` by `total` (penalty already baked in for forecast prices), pick cheapest N.
+4. Greedy: sort all available sub-slots between `now` (auf den laufenden Slot abgerundet, nicht mehr auf die volle Stunde — sonst zählten um :45 noch alle vier Viertelstunden der laufenden Stunde) und `target.deadline` by `total` (penalty already baked in for forecast prices), pick cheapest N.
 5. **kWh-Allokation cheapest-first**: Da `ceil()` typischerweise einen Sub-Slot zu viel reserviert, wird die kWh-Menge in Preis-Reihenfolge verteilt: günstigste Sub-Slots voll, der teuerste der gewählten Sub-Slots bekommt nur den Rest. Gesamt-kWh über alle Blöcke == `kwh_needed` (statt naiv `slots × kwh_per_slot`).
 6. Sort chosen sub-slots chronologically, merge adjacent ones (15-min Distanz) into `ChargeBlock`s. Block-Endzeit ist `last_subslot_start + slot_minutes`.
 7. `cycles = len(blocks)`. If > `max_cycles_warning` (default 3) → warning in `plan.warnings`.
@@ -194,9 +194,10 @@ Phase 6 turns `ChargePlan`s into calendar artifacts:
 **Hash diffing** (`gcal/charging_sync.sync_charge_plans`):
 - For each plan, compare `plan.plan_hash` against `state.plans.by_target[id].plan_hash`.
 - **Equal hash → zero Calendar API calls.** Old `child_event_ids` carry over. This is the acceptance criterion of Phase 6.
-- **Different hash** → delete old children by ID, create new children, patch target description, store new IDs.
+- **Different hash** → alte Children aus dem Plan nehmen (`_retire_child`): abgelaufene bleiben als Verlauf stehen, ein laufender wird auf `now` gekürzt, künftige werden gelöscht. Lädt der neue Plan im laufenden Termin weiter (erster Block enthält `now`), wird dieser Termin per `update_event` auf das neue Blockende gesetzt statt neu angelegt, Start bleibt. Danach neue Children anlegen, Target-Beschreibung patchen, IDs speichern.
+- **`children`** im State: `[{id, start, end}]` neben `child_event_ids`. Alte States ohne `children` bekommen die Zeiten aus `plan_snapshot.blocks`, wenn die Anzahl passt; sonst wird wie früher gelöscht. Abgelaufene/gekürzte Termine fallen aus dem State; der Orphan-Scan (`timeMin=now`, filtert nach Ende) sieht sie nicht.
 - **Orphan cleanup** — targets in `state.plans` but no longer in current plans (e.g., user deleted the `#charge` event) → delete their old children.
-- **Discard path** — if no plans at all this run (no targets, or no SoC), call `discard_charging_events_for_targets` to clean up all known children.
+- **Discard path** — if no plans at all this run (no targets, or no SoC), call `discard_charging_events_for_targets(..., now)`; gleiche Regeln wie oben (Verlauf bleibt, laufender Termin wird gekürzt).
 
 **Event IDs are now tracked** in `state.plans.by_target[id].child_event_ids`. `create_event()` returns the Google Calendar event ID; `delete_event_by_id()` deletes by exact ID (404/410 = no-op success); `update_event_description()` patches only the description without touching title/time/reminders.
 

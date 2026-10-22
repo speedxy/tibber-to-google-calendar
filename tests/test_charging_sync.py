@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from tibber_charge.gcal.charging_sync import (
+    _children,
     build_charging_event_description,
     build_charging_event_title,
     build_target_description,
@@ -260,7 +261,118 @@ def test_discard_loescht_alle_children(delete_mock):
     cache.by_target["t1"] = {"plan_hash": "h", "child_event_ids": ["a", "b"], "plan_snapshot": {}}
     cache.by_target["t2"] = {"plan_hash": "h", "child_event_ids": ["c"], "plan_snapshot": {}}
 
-    result = discard_charging_events_for_targets("cal", creds=None, plans_cache=cache)
+    result = discard_charging_events_for_targets("cal", creds=None, plans_cache=cache, now=_now())
 
     assert delete_mock.call_count == 3
     assert result == {}
+
+
+# --- Verlauf: abgelaufene/laufende Termine ---
+# _block(0) = 03:00–04:00 UTC am 21.05.
+
+def _child(cid: str, start_h: int, end_h: int) -> dict:
+    base = datetime(2026, 5, 21, 0, 0, tzinfo=timezone.utc)
+    return {
+        "id": cid,
+        "start": (base + timedelta(hours=start_h)).isoformat(),
+        "end": (base + timedelta(hours=end_h)).isoformat(),
+    }
+
+
+def _cache_children(children: list[dict]) -> PlansCache:
+    cache = PlansCache()
+    cache.by_target["tgt1"] = {
+        "plan_hash": "OLD", "child_event_ids": [c["id"] for c in children],
+        "children": children, "plan_snapshot": {},
+    }
+    return cache
+
+
+@patch("tibber_charge.gcal.charging_sync.list_events_matching", return_value=[])
+@patch("tibber_charge.gcal.charging_sync.update_event_description", return_value=True)
+@patch("tibber_charge.gcal.charging_sync.update_event", return_value=True)
+@patch("tibber_charge.gcal.charging_sync.delete_event_by_id", return_value=True)
+@patch("tibber_charge.gcal.charging_sync.create_event", side_effect=["new_a", "new_b"])
+def test_neuer_plan_laesst_abgelaufene_termine_stehen(create_mock, delete_mock, update_mock, desc_mock, list_mock):
+    now = datetime(2026, 5, 21, 2, 30, tzinfo=timezone.utc)
+    cache = _cache_children([_child("past", 1, 2), _child("future", 5, 6)])
+
+    new_state = sync_charge_plans("cal", None, cache, [_plan(hash_="NEW")], "Auto", now)
+
+    assert [c.args[2] for c in delete_mock.call_args_list] == ["future"]
+    update_mock.assert_not_called()
+    assert new_state["tgt1"]["child_event_ids"] == ["new_a", "new_b"]
+    assert new_state["tgt1"]["children"][0]["start"] == _block(0).start.isoformat()
+
+
+@patch("tibber_charge.gcal.charging_sync.list_events_matching", return_value=[])
+@patch("tibber_charge.gcal.charging_sync.update_event_description", return_value=True)
+@patch("tibber_charge.gcal.charging_sync.update_event", return_value=True)
+@patch("tibber_charge.gcal.charging_sync.delete_event_by_id", return_value=True)
+@patch("tibber_charge.gcal.charging_sync.create_event", side_effect=["new_b"])
+def test_laufender_termin_wird_fortgefuehrt_statt_neu_angelegt(create_mock, delete_mock, update_mock, desc_mock, list_mock):
+    """Läuft 02:00–04:00 und der neue Plan lädt ab 03:15 weiter → Termin behält Start 02:00."""
+    now = datetime(2026, 5, 21, 3, 20, tzinfo=timezone.utc)
+    first = ChargeBlock(**{**_block(0).__dict__, "start": datetime(2026, 5, 21, 3, 15, tzinfo=timezone.utc)})
+    plan = _plan(hash_="NEW", blocks=(first, _block(2)))
+    cache = _cache_children([_child("running", 2, 4)])
+
+    new_state = sync_charge_plans("cal", None, cache, [plan], "Auto", now)
+
+    delete_mock.assert_not_called()
+    assert create_mock.call_count == 1  # nur der spätere Block
+    assert update_mock.call_count == 1
+    assert update_mock.call_args.args[2] == "running"
+    assert update_mock.call_args.kwargs["end_time"] == first.end
+    children = new_state["tgt1"]["children"]
+    assert children[0] == {"id": "running", "start": _child("running", 2, 4)["start"], "end": first.end.isoformat()}
+    assert new_state["tgt1"]["child_event_ids"] == ["running", "new_b"]
+
+
+@patch("tibber_charge.gcal.charging_sync.list_events_matching", return_value=[])
+@patch("tibber_charge.gcal.charging_sync.update_event_description", return_value=True)
+@patch("tibber_charge.gcal.charging_sync.update_event", return_value=True)
+@patch("tibber_charge.gcal.charging_sync.delete_event_by_id", return_value=True)
+@patch("tibber_charge.gcal.charging_sync.create_event", side_effect=["new_a", "new_b"])
+def test_laufender_termin_wird_gekuerzt_wenn_plan_pausiert(create_mock, delete_mock, update_mock, desc_mock, list_mock):
+    now = datetime(2026, 5, 21, 2, 30, tzinfo=timezone.utc)
+    cache = _cache_children([_child("running", 2, 3)])
+
+    new_state = sync_charge_plans("cal", None, cache, [_plan(hash_="NEW")], "Auto", now)
+
+    delete_mock.assert_not_called()
+    update_mock.assert_called_once()
+    assert update_mock.call_args.args[2] == "running"
+    assert update_mock.call_args.kwargs["end_time"] == now
+    assert new_state["tgt1"]["child_event_ids"] == ["new_a", "new_b"]
+
+
+def test_children_aus_altem_state_ueber_snapshot():
+    entry = {
+        "child_event_ids": ["a", "b"],
+        "plan_snapshot": {"blocks": [
+            {"start": "2026-05-21T03:00:00+00:00", "end": "2026-05-21T04:00:00+00:00"},
+            {"start": "2026-05-21T05:00:00+00:00", "end": "2026-05-21T06:00:00+00:00"},
+        ]},
+    }
+    assert _children(entry) == [
+        {"id": "a", "start": "2026-05-21T03:00:00+00:00", "end": "2026-05-21T04:00:00+00:00"},
+        {"id": "b", "start": "2026-05-21T05:00:00+00:00", "end": "2026-05-21T06:00:00+00:00"},
+    ]
+    # Anzahl passt nicht → Zeiten unbekannt, wird wie bisher gelöscht
+    assert _children({"child_event_ids": ["a"], "plan_snapshot": {}}) == [
+        {"id": "a", "start": None, "end": None}
+    ]
+
+
+@patch("tibber_charge.gcal.charging_sync.update_event", return_value=True)
+@patch("tibber_charge.gcal.charging_sync.delete_event_by_id", return_value=True)
+def test_discard_behaelt_verlauf(delete_mock, update_mock):
+    now = datetime(2026, 5, 21, 2, 30, tzinfo=timezone.utc)
+    cache = _cache_children([_child("past", 0, 1), _child("running", 2, 3), _child("future", 4, 5)])
+
+    assert discard_charging_events_for_targets("cal", None, cache, now) == {}
+
+    assert [c.args[2] for c in delete_mock.call_args_list] == ["future"]
+    assert update_mock.call_args.args[2] == "running"
+    assert update_mock.call_args.kwargs["end_time"] == now

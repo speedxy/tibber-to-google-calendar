@@ -336,3 +336,26 @@ def test_to_dict_roundtrip():
     assert d["target_event_id"] == "evt1"
     assert d["plan_hash"] == plan.plan_hash
     assert len(d["blocks"]) == len(plan.blocks)
+
+
+def test_laufende_stunde_zaehlt_nur_ab_aktuellem_slot():
+    """Um 14:45 bleibt von der Stunde 14:00 nur ein 15-min-Slot (2,5 kWh)."""
+    now = _now() + timedelta(minutes=45)
+    prices = [_price(0, 0.10)] + [_price(h, 0.30) for h in range(1, 24)]
+    plan = LinearStrategy(buffer_factor=1.0).plan(
+        target=_target(soc=60), current_soc=50,  # 6 kWh
+        capacity_kwh=60.0, net_kw=10.0, prices=prices, now=now,
+    )
+    assert plan.blocks[0].start == now
+    # 2,5 kWh zu 10 ct, Rest 3,5 kWh zu 30 ct (vorher: alle 6 kWh zu 10 ct)
+    assert plan.total_cost_eur == pytest.approx(2.5 * 0.10 + 3.5 * 0.30)
+
+
+def test_slot_cutoff_rundet_auf_laufenden_slot():
+    now = _now() + timedelta(minutes=37, seconds=12)
+    plan = LinearStrategy().plan(
+        target=_target(soc=55), current_soc=50,
+        capacity_kwh=60.0, net_kw=10.0,
+        prices=[_price(h, 0.20) for h in range(24)], now=now,
+    )
+    assert plan.blocks[0].start == _now() + timedelta(minutes=30)
