@@ -364,7 +364,8 @@ Komplettes `config.json`-Beispiel findest du in `config.example.json`. Die wicht
 | Block | Pflicht | Was |
 |-------|---------|-----|
 | `TIBBER_API_KEY` | ja | Token aus Tibber Developer |
-| `GOOGLE_CALENDAR_ID` | ja | ID des Ziel-Kalenders |
+| `GOOGLE_CALENDAR_ID` | ja | ID des Ziel-Kalenders (`#charging`-Ladetermine, ohne `PRICE_CALENDAR_ID` auch die Preise) |
+| `PRICE_CALENDAR_ID` | nein | Eigener Kalender für `#Tibber`- und `#Vorhersage`-Preistermine. Leer → `GOOGLE_CALENDAR_ID` |
 | `TIMEZONE` | nein | Zeitzone der Kalendertermine (Default `Europe/Berlin`), unabhängig von der Server-Zeitzone |
 | `FORECAST` | nein | `provider` (Default `epex_predictor`), `fallback_provider` (Default `open_meteo`), `region` (Default `DE`), Open-Meteo-Koordinaten (Default Lübeck), Horizont, Timeout. `enabled=false` → kein Forecast (Tibber-only, wie Ursprungsversion). `calendar_events_enabled=false` → Forecast nur für Planung, keine `#Vorhersage`-Events |
 | `TIBBER_DATA_API` | nein | OAuth-Client (`client_id`, `client_secret`, `redirect_uri`) für den Fahrzeug-Akkustand über Tibber |
@@ -405,9 +406,9 @@ Abfahrt zur Arbeit 80% #charge      → 80 %, Freitext drumherum egal
 }
 ```
 
-Jeder Kalender muss für den Service-Account freigegeben sein. Lesezugriff reicht für die Planung; nur mit „Änderungen an Terminen vornehmen" schreibt das Skript den Ladeplan auch in die Beschreibung des `#charge`-Termins. Preise und `#charging`-Lade-Termine landen immer in `GOOGLE_CALENDAR_ID`.
+Jeder Kalender muss für den Service-Account freigegeben sein. Lesezugriff reicht für die Planung; nur mit „Änderungen an Terminen vornehmen" schreibt das Skript den Ladeplan auch in die Beschreibung des `#charge`-Termins. `#charging`-Lade-Termine landen immer in `GOOGLE_CALENDAR_ID`, Preise in `PRICE_CALENDAR_ID` (falls gesetzt, sonst ebenfalls `GOOGLE_CALENDAR_ID`).
 
-**Kalender wechseln:** Wird `GOOGLE_CALENDAR_ID` geändert, legt das Skript beim nächsten Lauf alle Termine im neuen Kalender neu an. Die alten `#Tibber`-, `#Vorhersage`- und `#charging`-Termine im vorherigen Kalender bleiben stehen und müssen von Hand gelöscht werden.
+**Kalender wechseln:** Wird `GOOGLE_CALENDAR_ID` oder `PRICE_CALENDAR_ID` geändert, legt das Skript beim nächsten Lauf die betroffenen Termine im neuen Kalender neu an (`#charging` bzw. `#Tibber`/`#Vorhersage`). Die alten Termine im vorherigen Kalender bleiben stehen und müssen von Hand gelöscht werden.
 
 ### **Manuell ausführen**
 

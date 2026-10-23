@@ -130,6 +130,12 @@ class Config:
     tibber_data_api: TibberDataApiConfig | None = None
     # IANA-Zeitzone für Kalendertermine und Anzeige, unabhängig von der Server-TZ.
     timezone: str = DEFAULT_TIMEZONE
+    # Kalender für #Tibber- und #Vorhersage-Termine. None → GOOGLE_CALENDAR_ID.
+    price_calendar_id: str | None = None
+
+    @property
+    def prices_calendar_id(self) -> str:
+        return self.price_calendar_id or self.google_calendar_id
 
 
 def load_config(base_dir: str) -> Config:
@@ -253,6 +259,7 @@ def load_config(base_dir: str) -> Config:
         homeassistant=homeassistant,
         tibber_data_api=tibber_data_api,
         timezone=tz_name,
+        price_calendar_id=str(data["PRICE_CALENDAR_ID"]) if data.get("PRICE_CALENDAR_ID") else None,
     )
 
 

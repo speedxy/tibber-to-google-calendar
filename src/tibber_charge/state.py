@@ -103,10 +103,13 @@ class State:
     hardware: HardwareState = field(default_factory=HardwareState)
     tibber_events: CalendarEventsCache = field(default_factory=CalendarEventsCache)
     forecast_events: CalendarEventsCache = field(default_factory=CalendarEventsCache)
-    # Kalender (GOOGLE_CALENDAR_ID), für den tibber_events/forecast_events/plans
-    # gelten. Bei Wechsel setzt main diese Caches zurück, sonst hielte das
-    # Hash-Diffing den neuen, leeren Kalender für "unverändert".
+    # Kalender (GOOGLE_CALENDAR_ID), für den plans gilt, und Kalender
+    # (PRICE_CALENDAR_ID), für den tibber_events/forecast_events gelten. Bei
+    # Wechsel setzt main diese Caches zurück, sonst hielte das Hash-Diffing den
+    # neuen, leeren Kalender für "unverändert". price_calendar_id None (alte
+    # state.json) → Preise lagen bisher in calendar_id.
     calendar_id: str | None = None
+    price_calendar_id: str | None = None
 
 
 def _state_path(base_dir: str) -> str:
@@ -195,6 +198,7 @@ def load_state(base_dir: str) -> State:
         vehicle=vehicle, plans=plans, hardware=hardware,
         tibber_events=tibber_events, forecast_events=forecast_events,
         calendar_id=data.get("calendar_id"),
+        price_calendar_id=data.get("price_calendar_id"),
     )
 
 

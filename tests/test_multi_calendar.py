@@ -115,3 +115,49 @@ def test_erster_lauf_ohne_gespeicherten_kalender_behaelt_caches():
     _reset_caches_on_calendar_change(state, "cal")
     assert state.tibber_events.events_hash == "h"
     assert state.calendar_id == "cal"
+
+
+def test_eigener_preis_kalender_aus_config(tmp_path):
+    (tmp_path / "config.json").write_text(json.dumps({
+        "TIBBER_API_KEY": "k", "GOOGLE_CALENDAR_ID": "laden@cal", "PRICE_CALENDAR_ID": "info@cal",
+    }))
+    cfg = load_config(str(tmp_path))
+    assert cfg.google_calendar_id == "laden@cal"
+    assert cfg.prices_calendar_id == "info@cal"
+
+
+def test_ohne_preis_kalender_gilt_google_calendar_id(tmp_path):
+    (tmp_path / "config.json").write_text(json.dumps({
+        "TIBBER_API_KEY": "k", "GOOGLE_CALENDAR_ID": "laden@cal",
+    }))
+    assert load_config(str(tmp_path)).prices_calendar_id == "laden@cal"
+
+
+def test_preis_kalender_wechsel_behaelt_plaene():
+    """Alte state.json (ohne price_calendar_id): Preise lagen in calendar_id.
+    Neuer Preis-Kalender → nur Preis-Caches zurücksetzen."""
+    state = State()
+    state.calendar_id = "laden@cal"
+    state.tibber_events = CalendarEventsCache(events_hash="h", event_ids=["a"])
+    state.forecast_events = CalendarEventsCache(events_hash="f", event_ids=["b"])
+    state.plans.by_target = {"t": {"plan_hash": "x", "child_event_ids": ["c"]}}
+
+    _reset_caches_on_calendar_change(state, "laden@cal", "info@cal")
+
+    assert state.tibber_events.events_hash is None
+    assert state.forecast_events.events_hash is None
+    assert state.plans.by_target == {"t": {"plan_hash": "x", "child_event_ids": ["c"]}}
+    assert state.price_calendar_id == "info@cal"
+
+
+def test_lade_kalender_wechsel_behaelt_preis_caches():
+    state = State()
+    state.calendar_id = "alt@cal"
+    state.price_calendar_id = "info@cal"
+    state.tibber_events = CalendarEventsCache(events_hash="h", event_ids=["a"])
+    state.plans.by_target = {"t": {"plan_hash": "x", "child_event_ids": ["c"]}}
+
+    _reset_caches_on_calendar_change(state, "neu@cal", "info@cal")
+
+    assert state.tibber_events.events_hash == "h"
+    assert state.plans.by_target == {}

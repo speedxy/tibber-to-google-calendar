@@ -252,7 +252,7 @@ def _run_locked(base_dir: str, config) -> None:
         logging.error("❌ Google Calendar Authentifizierung fehlgeschlagen. Abbruch.")
         return
 
-    _reset_caches_on_calendar_change(state, config.google_calendar_id)
+    _reset_caches_on_calendar_change(state, config.google_calendar_id, config.prices_calendar_id)
 
     # Pläne berechnen → mit Calendar synchronisieren (Hash-Diffing).
     plans, targets_by_id = _plan_charge_targets(config, creds, state, vehicle_status, merged, now)
@@ -281,7 +281,7 @@ def _run_locked(base_dir: str, config) -> None:
     # --- Tibber-Domäne (#Tibber) mit Hash-Diffing ---
     if tibber_only_dicts:
         state.tibber_events = sync_tibber_events(
-            calendar_id=config.google_calendar_id,
+            calendar_id=config.prices_calendar_id,
             creds=creds,
             cache=state.tibber_events,
             tibber_dicts=tibber_only_dicts,
@@ -302,7 +302,7 @@ def _run_locked(base_dir: str, config) -> None:
     )
     forecast_for_calendar = [] if forecast_calendar_disabled else forecast_only
     state.forecast_events = sync_forecast_events(
-        calendar_id=config.google_calendar_id,
+        calendar_id=config.prices_calendar_id,
         creds=creds,
         cache=state.forecast_events,
         forecast_prices=forecast_for_calendar,
@@ -350,20 +350,33 @@ def _map_forecast_to_tibber(
     return apply_mapping(forecast_prices, mapping)
 
 
-def _reset_caches_on_calendar_change(state, calendar_id: str) -> None:
-    """Nach Wechsel von GOOGLE_CALENDAR_ID gelten die Event-Caches für den alten
-    Kalender. Ohne Reset hielte das Hash-Diffing den neuen, leeren Kalender für
-    "unverändert". Termine im alten Kalender räumt das Skript NICHT auf.
+def _reset_caches_on_calendar_change(
+    state, calendar_id: str, price_calendar_id: str | None = None,
+) -> None:
+    """Nach Wechsel von GOOGLE_CALENDAR_ID bzw. PRICE_CALENDAR_ID gelten die
+    Event-Caches für den alten Kalender. Ohne Reset hielte das Hash-Diffing den
+    neuen, leeren Kalender für "unverändert". Termine im alten Kalender räumt
+    das Skript NICHT auf.
     """
+    price_calendar_id = price_calendar_id or calendar_id
+    # Alte state.json ohne price_calendar_id: Preise lagen in calendar_id.
+    old_price_calendar_id = state.price_calendar_id or state.calendar_id
+
     if state.calendar_id is not None and state.calendar_id != calendar_id:
         logging.warning(
-            "⚠️ Ziel-Kalender gewechselt: Termine werden im neuen Kalender neu angelegt. "
-            "Alte #Tibber/#Vorhersage/#charging-Termine im vorherigen Kalender bitte selbst löschen."
+            "⚠️ Lade-Kalender gewechselt: #charging-Termine werden im neuen Kalender neu angelegt. "
+            "Alte #charging-Termine im vorherigen Kalender bitte selbst löschen."
+        )
+        state.plans.by_target = {}
+    if old_price_calendar_id is not None and old_price_calendar_id != price_calendar_id:
+        logging.warning(
+            "⚠️ Preis-Kalender gewechselt: Termine werden im neuen Kalender neu angelegt. "
+            "Alte #Tibber/#Vorhersage-Termine im vorherigen Kalender bitte selbst löschen."
         )
         state.tibber_events = CalendarEventsCache()
         state.forecast_events = CalendarEventsCache()
-        state.plans.by_target = {}
     state.calendar_id = calendar_id
+    state.price_calendar_id = price_calendar_id
 
 
 def _apply_plug_sensor(config, status: VehicleStatus | None) -> VehicleStatus | None:

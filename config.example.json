@@ -1,6 +1,7 @@
 {
     "TIBBER_API_KEY": "dein-tibber-api-key-hier",
     "GOOGLE_CALENDAR_ID": "dein-google-kalender-id-hier",
+    "PRICE_CALENDAR_ID": "",
     "TIMEZONE": "Europe/Berlin",
     "TIBBER_DATA_API": {
         "client_id": "deine-tibber-data-client-id",
