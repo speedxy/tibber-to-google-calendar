@@ -376,3 +376,24 @@ def test_discard_behaelt_verlauf(delete_mock, update_mock):
     assert [c.args[2] for c in delete_mock.call_args_list] == ["future"]
     assert update_mock.call_args.args[2] == "running"
     assert update_mock.call_args.kwargs["end_time"] == now
+
+
+@patch("tibber_charge.gcal.charging_sync.list_events_matching", return_value=[])
+@patch("tibber_charge.gcal.charging_sync.update_event_description", return_value=True)
+@patch("tibber_charge.gcal.charging_sync.update_event", return_value=True)
+@patch("tibber_charge.gcal.charging_sync.delete_event_by_id", return_value=True)
+@patch("tibber_charge.gcal.charging_sync.create_event", side_effect=["new_b"])
+def test_eben_abgelaufener_termin_wird_nahtlos_verlaengert(create_mock, delete_mock, update_mock, desc_mock, list_mock):
+    """Termin 02:00–03:00, Lauf um 03:00:13, neuer Block ab 03:00 → kein zweiter Termin daneben."""
+    now = datetime(2026, 5, 21, 3, 0, 13, tzinfo=timezone.utc)
+    first = _block(0)  # 03:00–04:00
+    plan = _plan(hash_="NEW", blocks=(first, _block(2)))
+    cache = _cache_children([_child("ended", 2, 3)])
+
+    new_state = sync_charge_plans("cal", None, cache, [plan], "Auto", now)
+
+    delete_mock.assert_not_called()
+    assert create_mock.call_count == 1  # nur der spätere Block
+    assert update_mock.call_args.args[2] == "ended"
+    assert update_mock.call_args.kwargs["end_time"] == first.end
+    assert new_state["tgt1"]["child_event_ids"] == ["ended", "new_b"]

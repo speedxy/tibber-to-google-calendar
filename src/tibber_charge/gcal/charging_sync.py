@@ -163,10 +163,17 @@ def _children(entry: dict) -> list[dict]:
     return [{"id": cid, "start": None, "end": None} for cid in ids]
 
 
-def _is_running(child: dict, now: datetime) -> bool:
+def _continues_into(child: dict, block: ChargeBlock, now: datetime) -> bool:
+    """Ob `block` nahtlos an den Termin anschließt: Termin hat begonnen und
+    endet nicht vor Blockbeginn. Deckt auch den gerade abgelaufenen Termin ab
+    (Ende 11:15, Lauf um 11:15:13, neuer Block ab 11:15), sonst entstünden
+    zwei aneinandergrenzende Termine."""
     if not child.get("start") or not child.get("end"):
         return False
-    return datetime.fromisoformat(child["start"]) <= now < datetime.fromisoformat(child["end"])
+    return (
+        datetime.fromisoformat(child["start"]) <= now
+        and datetime.fromisoformat(child["end"]) >= block.start
+    )
 
 
 def _retire_child(calendar_id: str, creds: Credentials, child: dict, now: datetime) -> None:
@@ -269,14 +276,14 @@ def sync_charge_plans(
             f"📋 Plan-Hash für Target {target_id[:12]}... geändert "
             f"({(old_hash or 'neu')[:8]} → {plan.plan_hash[:8]}); synchronisiere."
         )
-        # Läuft gerade ein Termin und der neue Plan lädt weiter, wird dieser Termin
-        # verlängert/gekürzt statt gelöscht und neu angelegt. So bleibt sichtbar,
-        # seit wann tatsächlich geladen wird.
+        # Läuft gerade ein Termin (oder ist eben erst abgelaufen) und der neue Plan
+        # lädt nahtlos weiter, wird dieser Termin verlängert/gekürzt statt gelöscht
+        # und neu angelegt. So bleibt sichtbar, seit wann tatsächlich geladen wird.
         old_children = _children(existing)
-        running = next((c for c in old_children if _is_running(c, now)), None)
         first = plan.blocks[0] if plan.blocks else None
-        if running is not None and not (first is not None and first.start <= now < first.end):
-            running = None
+        running = None
+        if first is not None and first.start <= now < first.end:
+            running = next((c for c in old_children if _continues_into(c, first, now)), None)
         for child in old_children:
             if child is not running:
                 _retire_child(calendar_id, creds, child, now)
