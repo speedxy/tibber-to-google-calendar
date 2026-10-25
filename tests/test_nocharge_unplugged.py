@@ -207,3 +207,17 @@ def test_ha_nicht_lesbar_bleibt_bei_idempotenz(client_cls):
     _drive_charging(_ha_config(), state, [_active_plan()], datetime(2026, 5, 21, 22, 0, tzinfo=timezone.utc))
 
     client.set_input_boolean.assert_not_called()
+
+
+@patch("tibber_charge.main.HomeAssistantClient")
+def test_abweichung_wird_uebernommen(client_cls):
+    """HA steht schon auf dem gewünschten Wert → kein Schalt-Call, State zieht nach."""
+    client = client_cls.return_value
+    client.get_state.return_value = "off"
+    state = State()
+    state.hardware.last_charging_state = "on"
+
+    _drive_charging(_ha_config(), state, [], datetime(2026, 5, 21, 22, 0, tzinfo=timezone.utc))
+
+    client.set_input_boolean.assert_not_called()
+    assert state.hardware.last_charging_state == "off"

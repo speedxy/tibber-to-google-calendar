@@ -479,6 +479,7 @@ def _drive_charging(config, state, plans: list[ChargePlan], now: datetime) -> No
             f"zuletzt gesetzt war {last!r}."
         )
         last = actual
+        state.hardware.last_charging_state = actual
 
     if last == desired:
         logging.info(f"🔌 Wallbox-Schaltzustand unverändert ({desired}); kein HA-Call.")
