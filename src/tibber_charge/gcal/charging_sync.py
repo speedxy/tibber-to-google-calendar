@@ -176,13 +176,22 @@ def _continues_into(child: dict, block: ChargeBlock, now: datetime) -> bool:
     )
 
 
-def _retire_child(calendar_id: str, creds: Credentials, child: dict, now: datetime) -> None:
+def _slot_floor(now: datetime, slot_minutes: int) -> datetime:
+    return now.replace(minute=now.minute - now.minute % slot_minutes, second=0, microsecond=0)
+
+
+def _retire_child(
+    calendar_id: str, creds: Credentials, child: dict, now: datetime, slot_minutes: int = 15,
+) -> None:
     """Nimmt einen Termin aus dem Plan, ohne den Verlauf zu verlieren.
 
-    Abgelaufene Termine bleiben stehen, ein laufender wird auf `now` gekürzt,
-    künftige (und solche ohne bekannte Zeiten) werden gelöscht. Danach ist der
-    Termin nicht mehr im State; der Orphan-Scan sieht ihn nicht, weil er nur
-    Termine mit Ende nach `now` listet.
+    Abgelaufene Termine bleiben stehen, ein laufender wird auf den Beginn des
+    laufenden Slots gekürzt, künftige (und solche ohne bekannte Zeiten) werden
+    gelöscht. Beginnt der Termin erst im laufenden Slot, wird er ebenfalls
+    gelöscht: Der Planer hat diesen Slot verworfen (z.B. Auto nicht
+    eingesteckt), geladen wurde darin also nichts. Danach ist der Termin nicht
+    mehr im State; der Orphan-Scan sieht ihn nicht, weil er nur Termine mit
+    Ende nach `now` listet.
     """
     if not child.get("start") or not child.get("end"):
         delete_event_by_id(calendar_id, creds, child["id"])
@@ -191,8 +200,9 @@ def _retire_child(calendar_id: str, creds: Credentials, child: dict, now: dateti
     end = datetime.fromisoformat(child["end"])
     if end <= now:
         return
-    if start < now:
-        update_event(calendar_id, creds, child["id"], end_time=now)
+    cut = _slot_floor(now, slot_minutes)
+    if start < cut:
+        update_event(calendar_id, creds, child["id"], end_time=cut)
         return
     delete_event_by_id(calendar_id, creds, child["id"])
 
@@ -241,6 +251,7 @@ def sync_charge_plans(
     vehicle_name: str,
     now: datetime,
     targets_by_id: dict | None = None,
+    slot_minutes: int = 15,
 ) -> dict[str, dict]:
     """Synchronisiert berechnete Pläne mit dem Calendar. Liefert das neue
     `by_target`-Dict für den State (mit aktuellen child_event_ids).
@@ -286,7 +297,7 @@ def sync_charge_plans(
             running = next((c for c in old_children if _continues_into(c, first, now)), None)
         for child in old_children:
             if child is not running:
-                _retire_child(calendar_id, creds, child, now)
+                _retire_child(calendar_id, creds, child, now, slot_minutes)
 
         # Neue #charging-Events erstellen
         new_children: list[dict] = []
@@ -356,7 +367,7 @@ def sync_charge_plans(
                 f"{len(old_children)} hängende #charging-Events auf."
             )
             for child in old_children:
-                _retire_child(calendar_id, creds, child, now)
+                _retire_child(calendar_id, creds, child, now, slot_minutes)
 
     return new_state
 
@@ -366,6 +377,7 @@ def discard_charging_events_for_targets(
     creds: Credentials,
     plans_cache: PlansCache,
     now: datetime,
+    slot_minutes: int = 15,
 ) -> dict[str, dict]:
     """Nimmt alle bekannten #charging-Children aus dem Plan (abgelaufene bleiben,
     laufende werden gekürzt, künftige gelöscht). Genutzt wenn keine Pläne mehr
@@ -376,5 +388,5 @@ def discard_charging_events_for_targets(
     """
     for target_state in plans_cache.by_target.values():
         for child in _children(target_state):
-            _retire_child(calendar_id, creds, child, now)
+            _retire_child(calendar_id, creds, child, now, slot_minutes)
     return {}

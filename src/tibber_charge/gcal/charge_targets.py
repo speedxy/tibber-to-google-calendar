@@ -6,18 +6,23 @@ Zusätzliche Hashtags (z.B. `#model3`) gelten als Car-ID. Zusatztext davor/danac
 wird ignoriert.
 
 Deadline = `event.start`. Das Auto muss zu Event-Beginn geladen sein.
+
+`#nocharge`-Termine sind Sperrzonen: Das Auto hängt in dem Zeitraum nicht an
+der Wallbox, der Planer legt dort keine Ladeblöcke hin.
 """
 from __future__ import annotations
 
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, time
 
 from dateutil import parser as date_parser
 from google.oauth2.service_account import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
+
+from tibber_charge.localtime import local_tz
 
 
 _HASHTAG_RE = re.compile(r"#(\w+)")
@@ -134,6 +139,59 @@ def load_charge_targets(
         )
 
     return targets
+
+
+@dataclass(frozen=True)
+class BlockedPeriod:
+    """Sperrzone aus einem #nocharge-Termin: [start, end)."""
+    start: datetime
+    end: datetime
+    summary: str
+
+
+def _event_time(value: dict) -> datetime:
+    """Start/Ende eines Termins; ganztägige Termine beginnen um 00:00 lokal."""
+    if "dateTime" in value:
+        return date_parser.isoparse(value["dateTime"])
+    return datetime.combine(date.fromisoformat(value["date"]), time(), tzinfo=local_tz())
+
+
+def load_blocked_periods(
+    calendar_id: str,
+    creds: Credentials,
+    time_min: datetime,
+    time_max: datetime,
+) -> list[BlockedPeriod]:
+    """Liest #nocharge-Termine (auch ganztägige). Laufende Termine zählen mit,
+    die Google-API filtert `timeMin` gegen das Terminende."""
+    try:
+        service = build("calendar", "v3", credentials=creds)
+        response = service.events().list(
+            calendarId=calendar_id,
+            timeMin=time_min.isoformat(),
+            timeMax=time_max.isoformat(),
+            singleEvents=True,
+            orderBy="startTime",
+            q="#nocharge",
+        ).execute()
+    except HttpError as error:
+        logging.error(f"❌ Fehler beim Lesen der #nocharge-Termine: {error}")
+        return []
+
+    periods: list[BlockedPeriod] = []
+    for event in response.get("items", []):
+        summary = event.get("summary", "")
+        if not any(h.lower() == "nocharge" for h in _HASHTAG_RE.findall(summary)):
+            continue
+        try:
+            start = _event_time(event.get("start", {}))
+            end = _event_time(event.get("end", {}))
+        except (KeyError, ValueError, TypeError) as e:
+            logging.warning(f"⏭️ Unparsbare Zeit in #nocharge-Termin {summary!r}: {e}")
+            continue
+        if end > start:
+            periods.append(BlockedPeriod(start=start, end=end, summary=summary))
+    return periods
 
 
 def detect_conflicts(

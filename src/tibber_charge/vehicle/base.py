@@ -18,6 +18,9 @@ class VehicleStatus:
     vehicle_name: str            # Anzeigename ("Auto", "Model 3 Limousine", ...)
     source: str                  # "manual" | "tessie"
     raw: dict | None = None      # Provider-spezifische Rohdaten (Debug)
+    # True, wenn is_connected vom Stecker-Sensor der Wallbox stammt (sofort aktuell).
+    # Nur dann verlässt sich der Planer darauf; Tibber meldet den Stecker verzögert.
+    connection_from_wallbox: bool = False
 
     def to_dict(self) -> dict:
         return {

@@ -302,8 +302,12 @@ Ohne diesen Schutz bleibt die Wallbox freigegeben, wenn das Skript abstürzt ode
       entity_id: input_boolean.tibber_charging_active
       state: "on"
     - condition: template
+      # last_changed statt des gespeicherten Werts: input_datetime speichert die
+      # Uhrzeit ohne Zeitzone, in der doppelten Stunde bei der Umstellung auf
+      # Winterzeit sah der Heartbeat sonst eine Stunde alt aus.
       value_template: >
-        {{ (as_timestamp(now()) - (state_attr('input_datetime.tibber_last_heartbeat', 'timestamp') or 0)) > 1200 }}
+        {% set hb = states.input_datetime.tibber_last_heartbeat %}
+        {{ hb is none or (as_timestamp(now()) - as_timestamp(hb.last_changed)) > 1200 }}
   actions:
     - action: input_boolean.turn_off
       target:
@@ -398,6 +402,21 @@ Abfahrt zur Arbeit 80% #charge      → 80 %, Freitext drumherum egal
 * **Konflikte** (zwei Ziele mit identischer Deadline) erzeugen eine Log-Warnung — V1 unterstützt nur ein Auto, also keine parallele Ladung.
 * **Description** des `#charge`-Termins wird vom Skript überschrieben — nichts Wichtiges hineinschreiben.
 
+### **Sperrzonen (`#nocharge`)**
+
+Termine mit `#nocharge` im Titel sagen dem Planer, dass das Auto in dieser Zeit nicht an der Wallbox hängt (Dienstreise, Urlaub, Auto verliehen). Dort plant er keine Ladeblöcke, auch nicht in der Auto-Planung. Ganztägige Termine sperren die ganzen Tage. Gelesen wird aus denselben Kalendern wie die `#charge`-Ziele.
+
+```
+Hamburg #nocharge                   → Sperrzone von Termin-Beginn bis -Ende
+Urlaub #nocharge                    → ganztägig über mehrere Tage
+```
+
+Der Akkuverbrauch während der Abwesenheit ist nicht bekannt. Wer danach einen bestimmten Stand braucht, legt dafür einen `#charge`-Termin an; das Skript plant nach der Rückkehr mit dem dann gemeldeten SoC neu.
+
+### **Auto nicht eingesteckt**
+
+Ist `HOMEASSISTANT.plug_entity_id` gesetzt und meldet die Wallbox „kein Stecker“, plant das Skript ab der nächsten Viertelstunde: Der laufende Ladeblock rückt nach hinten, bis das Auto eingesteckt ist, und `#charging`-Termine für Zeiten ohne Stecker verschwinden aus dem Kalender. Ohne Stecker-Sensor passiert das nicht, weil Tibber den Stecker bis zu zwei Stunden verspätet meldet und eine gerade begonnene Ladung sonst immer weiter verschoben würde.
+
 **Ladeziele aus mehreren Kalendern:** Mit `CHARGING.target_calendar_ids` sucht das Skript in mehreren Kalendern nach `#charge`-Terminen, z. B. im eigenen Ladeplanungs-Kalender und im privaten Hauptkalender:
 
 ```json
@@ -479,6 +498,7 @@ Das Skript erstellt vier Event-Typen, alle mit Hashtags zur Identifikation:
 | `#Vorhersage` | Geschätzte Preis-Perioden aus der Preisprognose, gleiche Ampel mit „(Prognose)“ | Tag 2–7, zweimal täglich aktualisiert |
 | `#charging` 🔋 | Konkrete Lade-Blöcke (kommen aus Plänen), Titel zeigt den erwarteten Akkustand am Blockende | bei `#charge`-Zielen oder Auto-Planung |
 | `#charge` (Input) | Du legst diese an. Skript überschreibt nur Description | Nutzer-gesteuert |
+| `#nocharge` (Input) | Sperrzone: Auto nicht an der Wallbox, keine Ladeblöcke | Nutzer-gesteuert |
 
 Negative-Preis-Stunden bekommen einen Popup-Reminder (30 min vorher + zum Start). Andere Events sind reminderlos.
 
@@ -520,7 +540,7 @@ Bei 15-Min-Cron ergibt das pro Tag typischerweise 2-4 Tibber-Updates (heute + mo
 
 ### **Schalt-Idempotenz**
 
-`_drive_charging` ruft die HA-API **nur** wenn sich der gewünschte Zustand ändert. Bei stabilem Lade-Block über mehrere Cron-Ticks: 0 HA-Calls. Heartbeat läuft trotzdem jeden Lauf.
+`_drive_charging` liest jeden Lauf den Schalter in HA und schaltet **nur**, wenn er vom gewünschten Zustand abweicht. Bei stabilem Lade-Block über mehrere Cron-Ticks: ein Lese-Call, kein Schalt-Call. Hat jemand anderes den Schalter umgelegt (Notaus, Hand), zieht der nächste Lauf ihn zurück. Heartbeat läuft trotzdem jeden Lauf.
 
 ### **Preisprognose und selbstlernende Umrechnung**
 

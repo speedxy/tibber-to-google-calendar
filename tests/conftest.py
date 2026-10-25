@@ -10,3 +10,13 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SRC = os.path.join(_ROOT, "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
+
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _keine_sperrzonen(monkeypatch):
+    """main._plan_charge_targets liest #nocharge-Termine aus dem Kalender. Tests,
+    die nur load_charge_targets patchen, sollen keinen echten API-Call auslösen."""
+    monkeypatch.setattr("tibber_charge.main.load_blocked_periods", lambda *a, **kw: [])

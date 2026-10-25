@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 
 from dateutil import parser as date_parser
@@ -49,7 +50,12 @@ class LinearStrategy:
         net_kw: float,
         prices: list[UnifiedPrice],
         now: datetime,
+        blocked: Sequence[tuple[datetime, datetime]] = (),
+        skip_current_slot: bool = False,
     ) -> ChargePlan:
+        """`blocked`: Zeiträume, in denen das Auto nicht an der Wallbox hängt
+        (#nocharge-Termine). `skip_current_slot`: Auto gerade nicht eingesteckt,
+        der laufende Slot ist verloren; geplant wird ab dem nächsten."""
         warnings: list[str] = []
 
         # 1) Benötigte Energie inkl. Puffer
@@ -83,7 +89,14 @@ class LinearStrategy:
         cutoff = now.replace(
             minute=now.minute - now.minute % self.slot_minutes, second=0, microsecond=0,
         )
-        available = [(ts, p) for ts, p in expanded if cutoff <= ts < deadline]
+        if skip_current_slot:
+            cutoff += timedelta(minutes=self.slot_minutes)
+        slot_delta = timedelta(minutes=self.slot_minutes)
+        available = [
+            (ts, p) for ts, p in expanded
+            if cutoff <= ts < deadline
+            and not any(start < ts + slot_delta and ts < end for start, end in blocked)
+        ]
 
         if not available:
             warnings.append(f"Keine Slots zwischen jetzt und Deadline {deadline.isoformat()}.")

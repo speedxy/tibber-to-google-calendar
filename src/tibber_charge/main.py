@@ -9,7 +9,12 @@ from dateutil import parser
 
 from tibber_charge.config import load_config
 from tibber_charge.gcal.auth import authenticate
-from tibber_charge.gcal.charge_targets import ChargeTarget, detect_conflicts, load_charge_targets
+from tibber_charge.gcal.charge_targets import (
+    ChargeTarget,
+    detect_conflicts,
+    load_blocked_periods,
+    load_charge_targets,
+)
 from tibber_charge.gcal.charging_sync import (
     discard_charging_events_for_targets,
     sync_charge_plans,
@@ -81,6 +86,7 @@ def _plan_charge_targets(
     Calendar-Sync, um den Plan in den richtigen Quell-Kalender zu schreiben.
     """
     targets: list = []
+    blocked: list[tuple[datetime, datetime]] = []
     seen_ids: set[str] = set()
     for calendar_id in config.charging.targets_or(config.google_calendar_id):
         for t in load_charge_targets(
@@ -90,6 +96,15 @@ def _plan_charge_targets(
             if t.source_event_id not in seen_ids:
                 seen_ids.add(t.source_event_id)
                 targets.append(t)
+        # Sperrzonen: Doppelte (gleicher Termin in zwei Kalendern) schaden nicht.
+        for b in load_blocked_periods(
+            calendar_id, creds, time_min=now, time_max=now + CHARGE_TARGET_LOOKAHEAD,
+        ):
+            blocked.append((b.start, b.end))
+            logging.info(
+                f"🚫 Sperrzone {to_local(b.start).strftime('%d.%m. %H:%M')}–"
+                f"{to_local(b.end).strftime('%d.%m. %H:%M')}: {b.summary!r}"
+            )
     targets.sort(key=lambda t: t.deadline)
     targets_by_id = {t.source_event_id: t for t in targets}
     if not targets:
@@ -150,6 +165,12 @@ def _plan_charge_targets(
         max_cycles_warning=config.charging.max_cycles_warning,
     )
 
+    # Nur dem Wallbox-Sensor glauben: Tibber meldet den Stecker teils Stunden zu spät,
+    # dann würde der Planer gerade eingesteckte Ladung immer weiter verschieben.
+    unplugged = vehicle_status.connection_from_wallbox and not vehicle_status.is_connected
+    if unplugged:
+        logging.info("🔌 Auto laut Wallbox nicht eingesteckt — geplant wird ab dem nächsten Slot.")
+
     plans: list[ChargePlan] = []
     for t in targets:
         plan = strategy.plan(
@@ -159,6 +180,8 @@ def _plan_charge_targets(
             net_kw=config.wallbox.net_kw,
             prices=merged_prices,
             now=now,
+            blocked=blocked,
+            skip_current_slot=unplugged,
         )
         plans.append(plan)
         _log_plan(t, plan)
@@ -265,12 +288,14 @@ def _run_locked(base_dir: str, config) -> None:
             vehicle_name=config.vehicle.vehicle_name,
             now=now,
             targets_by_id=targets_by_id,
+            slot_minutes=config.charging.slot_minutes,
         )
     elif state.plans.by_target:
         # Keine aktuellen Pläne mehr (z.B. alle Targets gelöscht oder SoC unbekannt)
         # → bekannte #charging-Children aufräumen, State zurücksetzen.
         state.plans.by_target = discard_charging_events_for_targets(
             config.google_calendar_id, creds, state.plans, now,
+            slot_minutes=config.charging.slot_minutes,
         )
 
     # Phase 7: Hardware-Steuerung über Home Assistant
@@ -405,7 +430,7 @@ def _apply_plug_sensor(config, status: VehicleStatus | None) -> VehicleStatus | 
             f"🔌 Steckerstatus laut Wallbox: {'eingesteckt' if connected else 'nicht eingesteckt'} "
             f"(Fahrzeug-Provider meldete {'eingesteckt' if status.is_connected else 'nicht eingesteckt'})."
         )
-    return replace(status, is_connected=connected)
+    return replace(status, is_connected=connected, connection_from_wallbox=True)
 
 
 def _drive_charging(config, state, plans: list[ChargePlan], now: datetime) -> None:
@@ -444,6 +469,16 @@ def _drive_charging(config, state, plans: list[ChargePlan], now: datetime) -> No
 
     desired = "on" if active_block_info else "off"
     last = state.hardware.last_charging_state
+    # Tatsächlichen Zustand in HA abgleichen: Den Schalter kann auch jemand anderes
+    # umlegen (Notaus-Automation, Hand). Ohne Abgleich würde das Skript nie
+    # nachziehen, solange sich der gewünschte Zustand nicht ändert.
+    actual = client.get_state(ha_cfg.charging_entity_id)
+    if actual in ("on", "off") and actual != last:
+        logging.warning(
+            f"⚠️ {ha_cfg.charging_entity_id} steht in HA auf {actual!r}, "
+            f"zuletzt gesetzt war {last!r}."
+        )
+        last = actual
 
     if last == desired:
         logging.info(f"🔌 Wallbox-Schaltzustand unverändert ({desired}); kein HA-Call.")
