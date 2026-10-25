@@ -221,3 +221,92 @@ def test_abweichung_wird_uebernommen(client_cls):
 
     client.set_input_boolean.assert_not_called()
     assert state.hardware.last_charging_state == "off"
+
+
+# --- Erinnerung "Kabel vergessen" ---
+
+from tibber_charge.config import Config, HomeAssistantConfig, load_config  # noqa: E402
+from tibber_charge.main import _remind_unplugged  # noqa: E402
+
+# 21:30 Berlin (Winterzeit) = 20:30 UTC
+EVENING = datetime(2026, 10, 25, 20, 30, tzinfo=timezone.utc)
+
+
+def _notify_config(service: str | None = "notify.mobile_app_test") -> Config:
+    return Config(
+        tibber_api_key="x", google_calendar_id="y",
+        homeassistant=HomeAssistantConfig(
+            enabled=True, api_token="tok", plug_entity_id=PLUG, notify_service=service,
+        ),
+    )
+
+
+def _night_plan(start_h: float = 6.5) -> ChargePlan:
+    """Block ab EVENING + start_h Stunden, 2 h lang."""
+    start = EVENING + timedelta(hours=start_h)
+    block = ChargeBlock(start=start, end=start + timedelta(hours=2), expected_kwh=20.0,
+                        expected_cost_eur=4.0, price_eur_per_kwh=0.2, source="tibber", confidence=1.0)
+    return ChargePlan(target_event_id="auto-plan", target_soc=100, deadline=block.end, current_soc=60,
+                      capacity_kwh=60.0, net_kw=10.0, kwh_needed=20.0, blocks=(block,),
+                      feasible=True, plan_hash="h", warnings=())
+
+
+@patch("tibber_charge.main.HomeAssistantClient")
+def test_erinnerung_abends_wenn_nachts_geladen_wird(client_cls):
+    set_timezone("Europe/Berlin")
+    client = client_cls.return_value
+    client.notify.return_value = True
+    state = State()
+
+    _remind_unplugged(_notify_config(), state, [_night_plan()], _status(False, True), EVENING)
+
+    service, title, message = client.notify.call_args.args
+    assert service == "notify.mobile_app_test"
+    assert "ab 04:00 Uhr (20 kWh)" in message  # 20:30 UTC + 6,5 h = 03:00 UTC = 04:00 Berlin
+    assert state.hardware.last_unplugged_reminder == "2026-10-25"
+
+    # Zweiter Lauf am selben Abend: keine weitere Nachricht
+    client.notify.reset_mock()
+    _remind_unplugged(_notify_config(), state, [_night_plan()], _status(False, True), EVENING + timedelta(minutes=15))
+    client.notify.assert_not_called()
+
+
+@patch("tibber_charge.main.HomeAssistantClient")
+def test_keine_erinnerung_vor_erinnerungszeit_eingesteckt_oder_ohne_nachtblock(client_cls):
+    set_timezone("Europe/Berlin")
+    client = client_cls.return_value
+    afternoon = EVENING - timedelta(hours=5)
+    _remind_unplugged(_notify_config(), State(), [_night_plan(6.5)], _status(False, True), afternoon)
+    _remind_unplugged(_notify_config(), State(), [_night_plan()], _status(True, True), EVENING)
+    # Tibber-Steckerstatus allein reicht nicht
+    _remind_unplugged(_notify_config(), State(), [_night_plan()], _status(False, False), EVENING)
+    # Block erst morgen Nachmittag (nach 21:00 + 12 h)
+    _remind_unplugged(_notify_config(), State(), [_night_plan(15)], _status(False, True), EVENING)
+    _remind_unplugged(_notify_config(service=None), State(), [_night_plan()], _status(False, True), EVENING)
+    client.notify.assert_not_called()
+
+
+@responses.activate
+def test_notify_ruft_ha_dienst():
+    from tibber_charge.hardware.homeassistant import HomeAssistantClient
+    responses.post(f"{BASE}/api/services/notify/mobile_app_test", json=[])
+    assert HomeAssistantClient(BASE, "tok").notify("notify.mobile_app_test", "T", "M") is True
+    assert responses.calls[0].request.body == b'{"title": "T", "message": "M"}'
+
+
+def test_config_erinnerungszeit(tmp_path):
+    import json
+    (tmp_path / "config.json").write_text(json.dumps({
+        "TIBBER_API_KEY": "k", "GOOGLE_CALENDAR_ID": "c",
+        "HOMEASSISTANT": {"enabled": True, "notify_service": "notify.x", "unplugged_reminder_time": "7:5"},
+    }))
+    cfg = load_config(str(tmp_path))
+    assert cfg.homeassistant.notify_service == "notify.x"
+    assert cfg.homeassistant.unplugged_reminder_time == "07:05"
+    (tmp_path / "config.json").write_text(json.dumps({
+        "TIBBER_API_KEY": "k", "GOOGLE_CALENDAR_ID": "c",
+        "HOMEASSISTANT": {"enabled": True, "unplugged_reminder_time": "abends"},
+    }))
+    cfg = load_config(str(tmp_path))
+    assert cfg.homeassistant.enabled is True
+    assert cfg.homeassistant.unplugged_reminder_time == "21:00"

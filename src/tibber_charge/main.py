@@ -300,6 +300,7 @@ def _run_locked(base_dir: str, config) -> None:
 
     # Phase 7: Hardware-Steuerung über Home Assistant
     _drive_charging(config, state, plans, now)
+    _remind_unplugged(config, state, plans, vehicle_status, now)
 
     save_state(base_dir, state)
 
@@ -431,6 +432,52 @@ def _apply_plug_sensor(config, status: VehicleStatus | None) -> VehicleStatus | 
             f"(Fahrzeug-Provider meldete {'eingesteckt' if status.is_connected else 'nicht eingesteckt'})."
         )
     return replace(status, is_connected=connected, connection_from_wallbox=True)
+
+
+# Bis wann nach der Erinnerungszeit ein Ladeblock "heute Nacht" ist.
+UNPLUGGED_REMINDER_WINDOW = timedelta(hours=12)
+
+
+def _remind_unplugged(
+    config, state, plans: list[ChargePlan], vehicle_status: VehicleStatus | None, now: datetime,
+) -> None:
+    """Einmal pro Abend erinnern, wenn nachts geladen werden soll und kein Kabel steckt.
+
+    Ab `unplugged_reminder_time` (lokal) beim ersten Lauf, in dem die Wallbox
+    keinen Stecker meldet und ein Ladeblock vor Ablauf von
+    UNPLUGGED_REMINDER_WINDOW liegt. Nur mit Stecker-Sensor: Tibbers
+    Steckerstatus ist zu träge, um daraus eine Erinnerung zu machen.
+    """
+    ha_cfg = config.homeassistant
+    if not ha_cfg.enabled or not ha_cfg.api_token or not ha_cfg.notify_service:
+        return
+    if vehicle_status is None or not vehicle_status.connection_from_wallbox or vehicle_status.is_connected:
+        return
+    local_now = to_local(now)
+    hours, minutes = (int(x) for x in ha_cfg.unplugged_reminder_time.split(":"))
+    reminder_at = local_now.replace(hour=hours, minute=minutes, second=0, microsecond=0)
+    if local_now < reminder_at or state.hardware.last_unplugged_reminder == local_now.date().isoformat():
+        return
+    window_end = reminder_at + UNPLUGGED_REMINDER_WINDOW
+    upcoming = sorted(
+        (b for plan in plans for b in plan.blocks if b.end > now and b.start < window_end),
+        key=lambda b: b.start,
+    )
+    if not upcoming:
+        return
+
+    first = upcoming[0]
+    kwh = sum(b.expected_kwh for b in upcoming)
+    message = (
+        f"Laden geplant ab {to_local(first.start).strftime('%H:%M')} Uhr "
+        f"({kwh:.0f} kWh), die Wallbox meldet aber keinen Stecker."
+    )
+    client = HomeAssistantClient(
+        base_url=ha_cfg.base_url, api_token=ha_cfg.api_token, timeout_seconds=ha_cfg.timeout_seconds,
+    )
+    if client.notify(ha_cfg.notify_service, "🔌 Auto nicht eingesteckt", message):
+        state.hardware.last_unplugged_reminder = local_now.date().isoformat()
+        logging.info(f"📲 Erinnerung verschickt: {message}")
 
 
 def _drive_charging(config, state, plans: list[ChargePlan], now: datetime) -> None:

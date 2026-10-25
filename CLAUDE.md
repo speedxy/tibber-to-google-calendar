@@ -301,6 +301,8 @@ Input events the user creates to specify charge deadlines. Read but never modifi
 
 **Auto nicht eingesteckt**: `_apply_plug_sensor` setzt `VehicleStatus.connection_from_wallbox=True`. Nur dann (Wallbox meldet `off`) plant `_plan_charge_targets` mit `skip_current_slot=True`: Der laufende Slot entfällt, der Plan rückt jeden Lauf eine Viertelstunde weiter, die Wallbox bleibt aus. `_retire_child` kürzt laufende Termine auf den Beginn des laufenden Slots und löscht Termine, die erst darin beginnen, damit der Kalenderverlauf nur echte Ladezeiten zeigt. Mit Tibber-Steckerstatus allein wird nicht verschoben (bis zu 2 h Verzögerung).
 
+**Erinnerung „Kabel vergessen“** (`main._remind_unplugged`, nach `_drive_charging`): Mit `HOMEASSISTANT.notify_service` einmal pro Abend Push über `HomeAssistantClient.notify` (`POST /api/services/notify/<name>`), beim ersten Lauf ab `unplugged_reminder_time` (lokal, Default 21:00), wenn die Wallbox `off` meldet (`connection_from_wallbox`) und ein Block vor Erinnerungszeit + `UNPLUGGED_REMINDER_WINDOW` (12 h) liegt. Bewusst abends statt kurz vor dem Block (nachts nutzlos) oder beim Abstecken (dann fährt man gerade los). Merker: `state.hardware.last_unplugged_reminder` (lokales Datum). Nach Mitternacht wird nicht mehr erinnert.
+
 **Lookahead window**: `main.CHARGE_TARGET_LOOKAHEAD` = 7 days. Targets beyond Tibber's day-ahead horizon (24–48 h) are visible but not yet plannable.
 
 ## Conventions

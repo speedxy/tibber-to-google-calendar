@@ -52,6 +52,8 @@
         "charging_entity_id": "input_boolean.tibber_charging_active",
         "heartbeat_entity_id": "input_datetime.tibber_last_heartbeat",
         "plug_entity_id": "binary_sensor.keba_p30_plug",
+        "notify_service": "notify.mobile_app_dein_handy",
+        "unplugged_reminder_time": "21:00",
         "timeout_seconds": 5.0
     }
 }

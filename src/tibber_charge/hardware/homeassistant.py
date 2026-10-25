@@ -4,6 +4,7 @@ Wird genutzt um:
 - `input_boolean` zum An/Aus-Schalten der Wallbox zu steuern
 - Einen Heartbeat in eine `input_datetime` zu schreiben (Software-Failsafe-Anker —
   HA-Automation kann ausschalten, wenn der Heartbeat zu alt wird).
+- Push-Nachrichten über einen `notify`-Dienst zu schicken ("Kabel vergessen").
 
 Methoden returnen `True` bei Erfolg, `False` bei Fehler (Netz, HTTP, Timeout).
 Keine Exceptions werden weitergereicht — die Steuerung darf nicht das ganze
@@ -54,6 +55,23 @@ class HomeAssistantClient:
             response.raise_for_status()
         except requests.RequestException as e:
             logging.error(f"❌ HA-Schaltfehler ({entity_id} → {service}): {e}")
+            return False
+        return True
+
+    def notify(self, service: str, title: str, message: str) -> bool:
+        """Schickt eine Nachricht über `notify.<name>` (z.B. notify.mobile_app_iphone)."""
+        name = service.removeprefix("notify.")
+        url = f"{self.base_url}/api/services/notify/{name}"
+        try:
+            response = requests.post(
+                url,
+                json={"title": title, "message": message},
+                headers=self._headers(),
+                timeout=self.timeout_seconds,
+            )
+            response.raise_for_status()
+        except requests.RequestException as e:
+            logging.error(f"❌ HA-Benachrichtigung fehlgeschlagen ({service}): {e}")
             return False
         return True
 

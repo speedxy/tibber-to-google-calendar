@@ -75,6 +75,7 @@ class HardwareState:
     last_charging_state: str | None = None       # "on" | "off" | None
     last_charging_set_at: str | None = None      # ISO
     last_heartbeat_at: str | None = None         # ISO
+    last_unplugged_reminder: str | None = None   # Datum (ISO) der letzten "Kabel vergessen"-Erinnerung
 
 
 @dataclass

@@ -103,6 +103,12 @@ class HomeAssistantConfig:
     # Ersetzt den Steckerstatus des Fahrzeug-Providers, weil Tibber ihn teils
     # stundenlang verzögert meldet. Z.B. binary_sensor.keba_p30_plug.
     plug_entity_id: str | None = None
+    # Optionale Erinnerung "Kabel vergessen": notify-Dienst (z.B.
+    # notify.mobile_app_iphone) und Uhrzeit, ab der einmal pro Abend erinnert
+    # wird, wenn bis zum nächsten Morgen geladen werden soll und die Wallbox
+    # keinen Stecker meldet. Braucht plug_entity_id.
+    notify_service: str | None = None
+    unplugged_reminder_time: str = "21:00"
     timeout_seconds: float = 5.0
 
 
@@ -136,6 +142,18 @@ class Config:
     @property
     def prices_calendar_id(self) -> str:
         return self.price_calendar_id or self.google_calendar_id
+
+
+def _parse_hhmm(value, default: str = "21:00") -> str:
+    """`"HH:MM"` normalisieren; bei ungültigem Wert Warnung und `default`."""
+    try:
+        hours, minutes = (int(x) for x in str(value).split(":"))
+        if 0 <= hours <= 23 and 0 <= minutes <= 59:
+            return f"{hours:02d}:{minutes:02d}"
+    except ValueError:
+        pass
+    logging.warning(f"⚠️ Uhrzeit {value!r} ungültig (erwartet HH:MM). Verwende {default}.")
+    return default
 
 
 def load_config(base_dir: str) -> Config:
@@ -234,6 +252,8 @@ def load_config(base_dir: str) -> Config:
             charging_entity_id=str(ha_raw.get("charging_entity_id", "input_boolean.tibber_charging_active")),
             heartbeat_entity_id=str(hb_raw) if hb_raw else None,
             plug_entity_id=str(ha_raw["plug_entity_id"]) if ha_raw.get("plug_entity_id") else None,
+            notify_service=str(ha_raw["notify_service"]) if ha_raw.get("notify_service") else None,
+            unplugged_reminder_time=_parse_hhmm(ha_raw.get("unplugged_reminder_time", "21:00")),
             timeout_seconds=float(ha_raw.get("timeout_seconds", 5.0)),
         )
     except (TypeError, ValueError) as e:

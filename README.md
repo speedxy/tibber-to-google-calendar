@@ -417,6 +417,8 @@ Der Akkuverbrauch während der Abwesenheit ist nicht bekannt. Wer danach einen b
 
 Ist `HOMEASSISTANT.plug_entity_id` gesetzt und meldet die Wallbox „kein Stecker“, plant das Skript ab der nächsten Viertelstunde: Der laufende Ladeblock rückt nach hinten, bis das Auto eingesteckt ist, und `#charging`-Termine für Zeiten ohne Stecker verschwinden aus dem Kalender. Ohne Stecker-Sensor passiert das nicht, weil Tibber den Stecker bis zu zwei Stunden verspätet meldet und eine gerade begonnene Ladung sonst immer weiter verschoben würde.
 
+**Erinnerung „Kabel vergessen“:** Mit `HOMEASSISTANT.notify_service` (z. B. `notify.mobile_app_dein_handy`) schickt das Skript einmal pro Abend eine Push-Nachricht, wenn die Wallbox keinen Stecker meldet und bis zum nächsten Morgen ein Ladeblock geplant ist. Erinnert wird beim ersten Lauf ab `HOMEASSISTANT.unplugged_reminder_time` (Default `21:00`), danach erst am nächsten Abend wieder. Braucht `plug_entity_id`.
+
 **Ladeziele aus mehreren Kalendern:** Mit `CHARGING.target_calendar_ids` sucht das Skript in mehreren Kalendern nach `#charge`-Terminen, z. B. im eigenen Ladeplanungs-Kalender und im privaten Hauptkalender:
 
 ```json
