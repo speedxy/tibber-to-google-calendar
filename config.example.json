@@ -43,7 +43,8 @@
         "max_cycles_warning": 3,
         "target_calendar_ids": [],
         "auto_plan_enabled": true,
-        "auto_plan_target_soc": 100
+        "auto_plan_target_soc": 100,
+        "auto_plan_min_gap": 3
     },
     "HOMEASSISTANT": {
         "enabled": false,

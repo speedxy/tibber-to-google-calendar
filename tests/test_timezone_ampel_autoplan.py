@@ -115,7 +115,7 @@ def _config(auto: bool = True):
     return SimpleNamespace(
         google_calendar_id="cal",
         charging=SimpleNamespace(
-            targets_or=lambda default: (default,), auto_plan_enabled=auto, auto_plan_target_soc=100,
+            targets_or=lambda default: (default,), auto_plan_enabled=auto, auto_plan_target_soc=100, auto_plan_min_gap=3,
             buffer_factor=1.0, slot_minutes=60, max_cycles_warning=3,
         ),
         vehicle=SimpleNamespace(battery_capacity_kwh=60.0),
@@ -150,6 +150,32 @@ def test_auto_planung_ohne_ladeziel(_load):
 def test_auto_planung_abschaltbar(_load):
     plans, _ = _plan_charge_targets(_config(auto=False), None, State(), _status(), _prices(24), NOW)
     assert plans == []
+
+
+@patch("tibber_charge.main.load_charge_targets", return_value=[])
+def test_auto_planung_nicht_bei_fast_vollem_akku(_load):
+    # Tibber meldet ein volles Auto teils mit 99 % → kein Mini-Ladefenster.
+    plans, _ = _plan_charge_targets(_config(), None, State(), _status(99), _prices(24), NOW)
+    assert plans == []
+    plans, _ = _plan_charge_targets(_config(), None, State(), _status(98), _prices(24), NOW)
+    assert plans == []
+
+
+@patch("tibber_charge.main.load_charge_targets", return_value=[])
+def test_auto_planung_ab_mindestabstand(_load):
+    plans, _ = _plan_charge_targets(_config(), None, State(), _status(97), _prices(24), NOW)
+    assert [p.target_event_id for p in plans] == [AUTO_PLAN_TARGET_ID]
+    assert plans[0].blocks
+
+
+def test_config_auto_plan_min_gap(tmp_path):
+    import json
+    from tibber_charge.config import load_config
+    base = {"TIBBER_API_KEY": "k", "GOOGLE_CALENDAR_ID": "c"}
+    (tmp_path / "config.json").write_text(json.dumps(base))
+    assert load_config(str(tmp_path)).charging.auto_plan_min_gap == 3
+    (tmp_path / "config.json").write_text(json.dumps({**base, "CHARGING": {"auto_plan_min_gap": 0}}))
+    assert load_config(str(tmp_path)).charging.auto_plan_min_gap == 0
 
 
 def test_ladeziel_im_fenster_verhindert_auto_planung():

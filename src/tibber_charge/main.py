@@ -130,7 +130,22 @@ def _plan_charge_targets(
     window_end = _price_window_end(merged_prices)
     soc = vehicle_status.soc if vehicle_status is not None else None
     in_window = [t for t in targets if window_end is not None and t.deadline <= window_end]
+    auto_full = (
+        soc is not None
+        and soc > config.charging.auto_plan_target_soc - config.charging.auto_plan_min_gap
+    )
     if (
+        config.charging.auto_plan_enabled
+        and window_end is not None
+        and not any(soc is None or t.target_soc > soc for t in in_window)
+        and auto_full
+    ):
+        logging.info(
+            f"🤖 Auto-Planung: SoC {soc}% liegt weniger als "
+            f"{config.charging.auto_plan_min_gap} Punkte unter "
+            f"{config.charging.auto_plan_target_soc}% — kein Nachladen."
+        )
+    elif (
         config.charging.auto_plan_enabled
         and window_end is not None
         and not any(soc is None or t.target_soc > soc for t in in_window)

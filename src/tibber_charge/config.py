@@ -83,6 +83,9 @@ class ChargingConfig:
     # auf `auto_plan_target_soc`.
     auto_plan_enabled: bool = True
     auto_plan_target_soc: int = 100
+    # Erst ab so vielen Prozentpunkten unter dem Ziel nachladen. Tibber meldet
+    # ein volles Auto teils mit 99 %, sonst entstünden Mini-Ladefenster.
+    auto_plan_min_gap: int = 3
 
     def targets_or(self, default_calendar_id: str) -> tuple[str, ...]:
         return self.target_calendar_ids or (default_calendar_id,)
@@ -236,6 +239,9 @@ def load_config(base_dir: str) -> Config:
             auto_plan_target_soc=max(1, min(100, int(
                 charging_raw.get("auto_plan_target_soc", ChargingConfig.auto_plan_target_soc)
             ))),
+            auto_plan_min_gap=max(0, int(
+                charging_raw.get("auto_plan_min_gap", ChargingConfig.auto_plan_min_gap)
+            )),
         )
     except (TypeError, ValueError) as e:
         logging.warning(f"⚠️ CHARGING-Block ungültig ({e}). Verwende Defaults.")
