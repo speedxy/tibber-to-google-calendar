@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 from dataclasses import replace
@@ -141,10 +142,23 @@ def _plan_charge_targets(
         auto_full = soc >= auto_soc
     else:
         auto_full = soc > auto_soc - config.charging.auto_plan_min_gap
+    open_in_window = [t for t in in_window if soc is None or t.target_soc > soc]
+    # Mindestziel-Modus: offene Ziele unter dem Auto-Ziel setzen die Auto-Planung
+    # nicht aus, sondern werden unterwegs garantiert.
+    minimum_targets = []
+    if (
+        config.charging.targets_as_minimum
+        and soc is not None
+        and open_in_window
+        and all(t.target_soc <= auto_soc for t in open_in_window)
+        and not auto_full
+    ):
+        minimum_targets = open_in_window
+        open_in_window = []
     if (
         config.charging.auto_plan_enabled
         and window_end is not None
-        and not any(soc is None or t.target_soc > soc for t in in_window)
+        and not open_in_window
         and auto_full
     ):
         logging.info(
@@ -154,7 +168,7 @@ def _plan_charge_targets(
     elif (
         config.charging.auto_plan_enabled
         and window_end is not None
-        and not any(soc is None or t.target_soc > soc for t in in_window)
+        and not open_in_window
     ):
         auto_target = ChargeTarget(
             deadline=window_end,
@@ -169,8 +183,14 @@ def _plan_charge_targets(
             f"🤖 Auto-Planung: {auto_target.target_soc}% bis "
             f"{to_local(window_end).strftime('%d.%m.%Y %H:%M')} (Ende Preisfenster)."
         )
+        for t in minimum_targets:
+            logging.info(
+                f"  ↳ Mindestziel {t.target_soc}% bis {to_local(t.deadline).strftime('%d.%m.%Y %H:%M')}"
+            )
         targets = in_window + [auto_target]
         targets_by_id[AUTO_PLAN_TARGET_ID] = auto_target
+    else:
+        minimum_targets = []
 
     if not targets:
         return [], targets_by_id
@@ -192,8 +212,11 @@ def _plan_charge_targets(
     if unplugged:
         logging.info("🔌 Auto laut Wallbox nicht eingesteckt — geplant wird ab dem nächsten Slot.")
 
+    minimum_ids = {t.source_event_id for t in minimum_targets}
     plans: list[ChargePlan] = []
     for t in targets:
+        if t.source_event_id in minimum_ids:
+            continue  # steckt im Auto-Plan, Beschreibung folgt unten
         plan = strategy.plan(
             target=t,
             current_soc=vehicle_status.soc,
@@ -203,11 +226,61 @@ def _plan_charge_targets(
             now=now,
             blocked=blocked,
             skip_current_slot=unplugged,
+            minimums=(
+                [(m.deadline, m.target_soc) for m in minimum_targets]
+                if t.source_event_id == AUTO_PLAN_TARGET_ID else ()
+            ),
         )
         plans.append(plan)
         _log_plan(t, plan)
+        if t.source_event_id == AUTO_PLAN_TARGET_ID:
+            for m in minimum_targets:
+                plans.append(_minimum_plan(m, plan, config.charging.buffer_factor))
 
     return plans, targets_by_id
+
+
+def _minimum_plan(target: ChargeTarget, auto_plan: ChargePlan, buffer_factor: float) -> ChargePlan:
+    """Plan ohne eigene Blöcke für ein Mindestziel, das der Auto-Plan abdeckt.
+
+    Dient nur der Terminbeschreibung des #charge-Ziels: Die #charging-Termine
+    gehören zum Auto-Plan, eigene Blöcke ergäben doppelte Termine.
+    """
+    kwh_needed = (
+        max(0, target.target_soc - auto_plan.current_soc) / 100.0
+        * auto_plan.capacity_kwh * buffer_factor
+    )
+    # kWh bis zur Deadline; ein Block über die Deadline zählt anteilig.
+    kwh_by_deadline = 0.0
+    for b in auto_plan.blocks:
+        if b.start >= target.deadline:
+            continue
+        share = min(1.0, (target.deadline - b.start) / (b.end - b.start))
+        kwh_by_deadline += b.expected_kwh * share
+    feasible = kwh_by_deadline >= kwh_needed - 1e-6
+    note = (
+        f"Mindestziel: Die Auto-Planung lädt auf {auto_plan.target_soc}% und erreicht "
+        f"{target.target_soc}% bis zu diesem Termin (siehe #charging-Termine)."
+        if feasible else
+        f"Mindestziel: Die Auto-Planung erreicht {target.target_soc}% bis zu diesem "
+        "Termin voraussichtlich NICHT."
+    )
+    return ChargePlan(
+        target_event_id=target.source_event_id,
+        target_soc=target.target_soc,
+        deadline=target.deadline,
+        current_soc=auto_plan.current_soc,
+        capacity_kwh=auto_plan.capacity_kwh,
+        net_kw=auto_plan.net_kw,
+        kwh_needed=kwh_needed,
+        blocks=(),
+        feasible=feasible,
+        plan_hash=hashlib.md5(
+            f"{target.source_event_id}|minimum|{auto_plan.current_soc}|{feasible}|"
+            f"{auto_plan.target_soc}".encode()
+        ).hexdigest(),
+        warnings=(note,),
+    )
 
 
 def _price_window_end(prices: list[UnifiedPrice]) -> datetime | None:

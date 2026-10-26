@@ -111,11 +111,11 @@ def _prices(hours: int) -> list[UnifiedPrice]:
     ]
 
 
-def _config(auto: bool = True):
+def _config(auto: bool = True, minimum: bool = False):
     return SimpleNamespace(
         google_calendar_id="cal",
         charging=SimpleNamespace(
-            targets_or=lambda default: (default,), auto_plan_enabled=auto, auto_plan_target_soc=100, auto_plan_min_gap=3,
+            targets_or=lambda default: (default,), auto_plan_enabled=auto, auto_plan_target_soc=100, auto_plan_min_gap=3, targets_as_minimum=minimum,
             buffer_factor=1.0, slot_minutes=60, max_cycles_warning=3,
         ),
         vehicle=SimpleNamespace(battery_capacity_kwh=60.0),
@@ -278,3 +278,39 @@ def test_planer_liefert_stundenpreise_ab_blockbeginn():
     [b] = plan.blocks
     assert [round(p, 2) for _, p, _ in b.hourly_prices] == [0.10] * len(b.hourly_prices)
     assert b.hourly_prices[0][0] == b.start
+
+
+def test_mindestziel_modus_laedt_auf_auto_ziel():
+    from tibber_charge.gcal.charge_targets import ChargeTarget
+    t = ChargeTarget(deadline=NOW + timedelta(hours=4), target_soc=30, car_id=None,
+                     source_event_id="e1", source_event_summary="30% #charge", calendar_id="cal")
+    with patch("tibber_charge.main.load_charge_targets", return_value=[t]):
+        plans, targets = _plan_charge_targets(_config(minimum=True), None, State(), _status(20), _prices(24), NOW)
+    auto, minimum = plans
+    assert auto.target_event_id == AUTO_PLAN_TARGET_ID and auto.target_soc == 100
+    # mind. 10 % = 6 kWh vor h4, obwohl die günstigen Stunden erst ab h5 kommen.
+    # Ein Stunden-Slot = 10 kWh, der Überschuss (2 kWh) wird am teuersten gekürzt.
+    assert sum(b.expected_kwh for b in auto.blocks if b.end <= t.deadline) == pytest.approx(8.0)
+    assert sum(b.expected_kwh for b in auto.blocks) == pytest.approx(48.0)
+    assert minimum.target_event_id == "e1" and minimum.blocks == () and minimum.feasible
+    assert "Mindestziel" in minimum.warnings[0]
+    assert "e1" in targets
+
+
+def test_mindestziel_modus_aus_setzt_auto_planung_aus():
+    from tibber_charge.gcal.charge_targets import ChargeTarget
+    t = ChargeTarget(deadline=NOW + timedelta(hours=4), target_soc=30, car_id=None,
+                     source_event_id="e1", source_event_summary="30% #charge", calendar_id="cal")
+    with patch("tibber_charge.main.load_charge_targets", return_value=[t]):
+        plans, _ = _plan_charge_targets(_config(), None, State(), _status(20), _prices(24), NOW)
+    assert [p.target_event_id for p in plans] == ["e1"]
+
+
+def test_config_targets_as_minimum(tmp_path):
+    import json
+    from tibber_charge.config import load_config
+    base = {"TIBBER_API_KEY": "k", "GOOGLE_CALENDAR_ID": "c"}
+    (tmp_path / "config.json").write_text(json.dumps(base))
+    assert load_config(str(tmp_path)).charging.targets_as_minimum is False
+    (tmp_path / "config.json").write_text(json.dumps({**base, "CHARGING": {"targets_as_minimum": True}}))
+    assert load_config(str(tmp_path)).charging.targets_as_minimum is True

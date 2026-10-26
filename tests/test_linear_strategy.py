@@ -359,3 +359,45 @@ def test_slot_cutoff_rundet_auf_laufenden_slot():
         prices=[_price(h, 0.20) for h in range(24)], now=now,
     )
     assert plan.blocks[0].start == _now() + timedelta(minutes=30)
+
+
+# ---- Mindestziele (CHARGING.targets_as_minimum) ----
+
+def _min_prices() -> list[UnifiedPrice]:
+    # vor h10 teuer, danach günstig
+    return [_price(h, 0.30 if h < 10 else 0.10) for h in range(24)]
+
+
+def test_mindestziel_erzwingt_slots_vor_deadline():
+    strat = LinearStrategy(buffer_factor=1.0, slot_minutes=60)
+    deadline = _now() + timedelta(hours=10)
+    plan = strat.plan(
+        target=_target(soc=99), current_soc=20, capacity_kwh=50.0, net_kw=10.0,
+        prices=_min_prices(), now=_now(), minimums=[(deadline, 60)],
+    )
+    before = sum(b.expected_kwh for b in plan.blocks if b.end <= deadline)
+    # 20 → 60 % von 50 kWh = 20 kWh bis zur Deadline, Gesamt 39,5 kWh
+    assert before == pytest.approx(20.0)
+    assert sum(b.expected_kwh for b in plan.blocks) == pytest.approx(39.5)
+    assert plan.feasible
+    # Kürzung trifft den günstigen Slot nach der Deadline, nicht das Mindestziel
+    assert all(b.start >= deadline for b in plan.blocks if b.expected_kwh % 10)
+
+
+def test_ohne_mindestziel_nur_guenstige_slots():
+    strat = LinearStrategy(buffer_factor=1.0, slot_minutes=60)
+    plan = strat.plan(
+        target=_target(soc=99), current_soc=20, capacity_kwh=50.0, net_kw=10.0,
+        prices=_min_prices(), now=_now(),
+    )
+    assert all(b.start >= _now() + timedelta(hours=10) for b in plan.blocks)
+
+
+def test_mindestziel_nicht_erreichbar_warnt():
+    strat = LinearStrategy(buffer_factor=1.0, slot_minutes=60)
+    plan = strat.plan(
+        target=_target(soc=99), current_soc=20, capacity_kwh=50.0, net_kw=10.0,
+        prices=_min_prices(), now=_now(),
+        minimums=[(_now() + timedelta(hours=1), 60)],  # nur ein Slot davor
+    )
+    assert any("Mindestziel 60%" in w for w in plan.warnings)

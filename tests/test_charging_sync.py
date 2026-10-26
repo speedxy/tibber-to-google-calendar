@@ -120,7 +120,7 @@ def test_target_description_zeigt_infeasible():
 
 
 def test_target_description_leere_blocks():
-    p = _plan(blocks=(), warnings=("Keine Slots vor Deadline",))
+    p = _plan(blocks=(), feasible=False, warnings=("Keine Slots vor Deadline",))
     desc = build_target_description(p, "Auto")
     assert "Kein Ladeplan möglich" in desc
 

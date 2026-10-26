@@ -52,10 +52,13 @@ class LinearStrategy:
         now: datetime,
         blocked: Sequence[tuple[datetime, datetime]] = (),
         skip_current_slot: bool = False,
+        minimums: Sequence[tuple[datetime, int]] = (),
     ) -> ChargePlan:
         """`blocked`: Zeiträume, in denen das Auto nicht an der Wallbox hängt
         (#nocharge-Termine). `skip_current_slot`: Auto gerade nicht eingesteckt,
-        der laufende Slot ist verloren; geplant wird ab dem nächsten."""
+        der laufende Slot ist verloren; geplant wird ab dem nächsten.
+        `minimums`: (Deadline, SoC) — Zwischenziele, die unterwegs erreicht sein
+        müssen (#charge-Ziele als Mindest-SoC unter der Auto-Planung)."""
         warnings: list[str] = []
 
         # 1) Benötigte Energie inkl. Puffer
@@ -102,9 +105,39 @@ class LinearStrategy:
             warnings.append(f"Keine Slots zwischen jetzt und Deadline {deadline.isoformat()}.")
             return self._empty_plan(target, current_soc, capacity_kwh, net_kw, kwh_needed, warnings)
 
-        # 4) Greedy: günstigste Slots wählen
+        # 4) Greedy: günstigste Slots wählen. Mindestziele zuerst, nach Deadline:
+        # je Ziel die günstigsten noch freien Slots vor seiner Deadline, bis es
+        # gedeckt ist; den Rest füllen die günstigsten Slots des ganzen Fensters.
+        # Bei verschachtelten Fristen ist das optimal (Austauschargument).
         sorted_by_price = sorted(available, key=lambda tp: tp[1].total)
-        chosen = sorted_by_price[:slots_needed]
+        min_targets = sorted(minimums)
+        min_kwh = [
+            (d, (max(0, s - current_soc) / 100.0) * capacity_kwh * self.buffer_factor)
+            for d, s in min_targets
+        ]
+        chosen: list[tuple[datetime, UnifiedPrice]] = []
+        taken: set[datetime] = set()
+        for (min_deadline, min_soc), (_, kwh_min) in zip(min_targets, min_kwh):
+            need = math.ceil(kwh_min / kwh_per_slot - 1e-9)
+            have = sum(1 for ts, _ in chosen if ts < min_deadline)
+            for ts, p in sorted_by_price:
+                if have >= need:
+                    break
+                if ts < min_deadline and ts not in taken:
+                    chosen.append((ts, p))
+                    taken.add(ts)
+                    have += 1
+            if have < need:
+                warnings.append(
+                    f"Mindestziel {min_soc}% bis {min_deadline.isoformat()} wird voraussichtlich nicht erreicht."
+                )
+        for ts, p in sorted_by_price:
+            if len(chosen) >= slots_needed:
+                break
+            if ts not in taken:
+                chosen.append((ts, p))
+                taken.add(ts)
+        chosen.sort(key=lambda tp: tp[1].total)
         feasible = len(chosen) >= slots_needed
         if not feasible:
             warnings.append(
@@ -116,14 +149,22 @@ class LinearStrategy:
         # 4 Slots à 10 kW = 40 kWh Kapazität). Das Auto stoppt bei Ziel-SoC, also
         # gibt der teuerste der gewählten Slots nur seinen anteiligen Beitrag her.
         # Verteilung in Preis-Reihenfolge: günstigste zuerst voll, der teuerste partial.
-        kwh_alloc: dict[datetime, float] = {}
-        remaining = kwh_needed if feasible else (len(chosen) * kwh_per_slot)
-        for ts, _price in chosen:  # bereits nach Preis sortiert
-            take = min(kwh_per_slot, remaining)
-            kwh_alloc[ts] = take
-            remaining -= take
-            if remaining <= 1e-9:
-                break
+        # Mit Mindestzielen gibt der teuerste Slot nach, dessen Kürzung keines
+        # davon unterschreitet; der späteste gewählte Slot geht immer.
+        kwh_alloc: dict[datetime, float] = {ts: kwh_per_slot for ts, _ in chosen}
+        slack = len(chosen) * kwh_per_slot - kwh_needed if feasible else 0.0
+        if slack > 1e-9:
+            def keeps_minimums(slot_ts: datetime) -> bool:
+                return all(
+                    sum(k for ts, k in kwh_alloc.items() if ts < d) - slack >= kwh_min - 1e-9
+                    for d, kwh_min in min_kwh if slot_ts < d
+                )
+            # reversed(): bei Preisgleichheit wie früher der letzte in Preis-Reihenfolge
+            partial = next(
+                (ts for ts, _ in reversed(chosen) if keeps_minimums(ts)),
+                max(ts for ts, _ in chosen),
+            )
+            kwh_alloc[partial] -= slack
 
         # 6) Sortiere chronologisch und mergen-zu-Blöcken
         chosen.sort(key=lambda tp: tp[0])

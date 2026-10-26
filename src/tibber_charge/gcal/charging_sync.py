@@ -119,8 +119,9 @@ def build_target_description(plan: ChargePlan, vehicle_name: str) -> str:
         f"({plan.kwh_needed:.1f} kWh, {plan.net_kw:.1f} kW Wallbox-Netto)"
     ]
     if not plan.blocks:
-        lines.append("")
-        lines.append("⚠️ Kein Ladeplan möglich — keine geeigneten Slots gefunden.")
+        if not plan.feasible:
+            lines.append("")
+            lines.append("⚠️ Kein Ladeplan möglich — keine geeigneten Slots gefunden.")
     else:
         lines.append("")
         for b in plan.blocks:
