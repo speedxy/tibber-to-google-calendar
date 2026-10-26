@@ -168,6 +168,28 @@ def test_auto_planung_ab_mindestabstand(_load):
     assert plans[0].blocks
 
 
+def _auto_state(kwh_needed: float) -> State:
+    st = State()
+    st.plans.by_target[AUTO_PLAN_TARGET_ID] = {"plan_snapshot": {"kwh_needed": kwh_needed}}
+    return st
+
+
+@patch("tibber_charge.main.load_charge_targets", return_value=[])
+def test_laufender_auto_plan_laedt_bis_zum_ziel(_load):
+    # Hysterese: Mitten im Laden bei 98 % nicht abbrechen.
+    plans, _ = _plan_charge_targets(_config(), None, _auto_state(3.0), _status(98), _prices(24), NOW)
+    assert [p.target_event_id for p in plans] == [AUTO_PLAN_TARGET_ID]
+    assert plans[0].blocks
+    plans, _ = _plan_charge_targets(_config(), None, _auto_state(3.0), _status(100), _prices(24), NOW)
+    assert plans == []
+
+
+@patch("tibber_charge.main.load_charge_targets", return_value=[])
+def test_erledigter_auto_plan_startet_nicht_neu(_load):
+    plans, _ = _plan_charge_targets(_config(), None, _auto_state(0.0), _status(98), _prices(24), NOW)
+    assert plans == []
+
+
 def test_config_auto_plan_min_gap(tmp_path):
     import json
     from tibber_charge.config import load_config

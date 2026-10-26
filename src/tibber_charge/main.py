@@ -130,10 +130,17 @@ def _plan_charge_targets(
     window_end = _price_window_end(merged_prices)
     soc = vehicle_status.soc if vehicle_status is not None else None
     in_window = [t for t in targets if window_end is not None and t.deadline <= window_end]
-    auto_full = (
-        soc is not None
-        and soc > config.charging.auto_plan_target_soc - config.charging.auto_plan_min_gap
-    )
+    # Hysterese: Neu gestartet wird erst ab auto_plan_min_gap unter dem Ziel,
+    # ein laufender Auto-Plan (letzter Lauf hatte noch kWh offen) lädt bis zum Ziel.
+    prev_auto = state.plans.by_target.get(AUTO_PLAN_TARGET_ID) or {}
+    auto_active = ((prev_auto.get("plan_snapshot") or {}).get("kwh_needed") or 0) > 0
+    auto_soc = config.charging.auto_plan_target_soc
+    if soc is None:
+        auto_full = False
+    elif auto_active:
+        auto_full = soc >= auto_soc
+    else:
+        auto_full = soc > auto_soc - config.charging.auto_plan_min_gap
     if (
         config.charging.auto_plan_enabled
         and window_end is not None
@@ -142,8 +149,7 @@ def _plan_charge_targets(
     ):
         logging.info(
             f"🤖 Auto-Planung: SoC {soc}% liegt weniger als "
-            f"{config.charging.auto_plan_min_gap} Punkte unter "
-            f"{config.charging.auto_plan_target_soc}% — kein Nachladen."
+            f"{config.charging.auto_plan_min_gap} Punkte unter {auto_soc}% — kein Nachladen."
         )
     elif (
         config.charging.auto_plan_enabled
