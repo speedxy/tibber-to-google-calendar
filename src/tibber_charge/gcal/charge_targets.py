@@ -1,7 +1,9 @@
 """#charge-Events lesen und in ChargeTargets übersetzen.
 
 Title-Spec: ein Hashtag `#charge` (exakt, case-insensitive) + irgendwo eine
-Prozentzahl `XX%` (1–3 Ziffern, optional in Klammern, optional mit Leerzeichen).
+Prozentzahl `XX%` (1–3 Ziffern, optional in Klammern, optional mit Leerzeichen)
+oder eine Strecke `XXXkm`. Die Strecke rechnet `main` mit der Reichweite des
+Autos in einen SoC um (plus Reserve).
 Zusätzliche Hashtags (z.B. `#model3`) gelten als Car-ID. Zusatztext davor/danach
 wird ignoriert.
 
@@ -28,6 +30,7 @@ from tibber_charge.localtime import local_tz
 _HASHTAG_RE = re.compile(r"#(\w+)")
 # Erlaubt optionale Klammern um die Zahl (Spec: "[X]% #charge")
 _SOC_RE = re.compile(r"\[?\s*(\d{1,3})\s*\]?\s*%")
+_KM_RE = re.compile(r"\b(\d{1,4})\s*km\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -40,6 +43,9 @@ class ChargeTarget:
     parse_warnings: tuple[str, ...] = field(default_factory=tuple)
     calendar_id: str = ""   # Kalender, aus dem das Ziel stammt
     writable: bool = True    # Darf der Ladeplan in die Beschreibung geschrieben werden?
+    # Strecke aus dem Titel ("150km"). target_soc ist dann bis zur Umrechnung
+    # in main._resolve_km_targets nur ein Platzhalter (0).
+    target_km: int | None = None
 
 
 def parse_title(summary: str) -> tuple[int | None, str | None, list[str]]:
@@ -61,6 +67,8 @@ def parse_title(summary: str) -> tuple[int | None, str | None, list[str]]:
     soc_matches = _SOC_RE.findall(summary)
     if not soc_matches:
         return None, car_id, warnings + ["keine_soc_gefunden"]
+    if parse_km(summary) is not None:
+        warnings.append("soc_und_km: nehme %")
     if len(soc_matches) > 1:
         warnings.append(f"mehrere_soc_werte: {soc_matches}, nehme ersten")
 
@@ -70,6 +78,14 @@ def parse_title(summary: str) -> tuple[int | None, str | None, list[str]]:
         return None, car_id, warnings
 
     return target_soc, car_id, warnings
+
+
+def parse_km(summary: str) -> int | None:
+    """Strecke in km aus dem Titel ("150km", "150 km"), sonst None."""
+    match = _KM_RE.search(summary)
+    if not match or int(match.group(1)) <= 0:
+        return None
+    return int(match.group(1))
 
 
 def load_charge_targets(
@@ -121,6 +137,10 @@ def load_charge_targets(
             continue
 
         target_soc, car_id, warnings = parse_title(summary)
+        target_km = parse_km(summary) if "keine_soc_gefunden" in warnings else None
+        if target_km is not None:
+            target_soc = 0
+            warnings = [w for w in warnings if w != "keine_soc_gefunden"]
         if target_soc is None:
             logging.warning(f"⏭️ #charge ohne erkennbares Ziel: {summary!r} ({warnings})")
             continue
@@ -135,6 +155,7 @@ def load_charge_targets(
                 parse_warnings=tuple(warnings),
                 calendar_id=calendar_id,
                 writable=writable,
+                target_km=target_km,
             )
         )
 

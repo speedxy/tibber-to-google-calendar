@@ -199,6 +199,7 @@ class LinearStrategy:
             feasible=feasible,
             plan_hash=plan_hash,
             warnings=tuple(warnings),
+            target_km=target.target_km,
         )
 
     def _merge_into_blocks(
@@ -350,4 +351,5 @@ class LinearStrategy:
                 f"{target.source_event_id}|empty|{current_soc}".encode()
             ).hexdigest(),
             warnings=tuple(warnings),
+            target_km=target.target_km,
         )

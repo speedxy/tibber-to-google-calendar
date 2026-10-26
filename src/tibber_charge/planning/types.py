@@ -52,6 +52,7 @@ class ChargePlan:
     feasible: bool
     plan_hash: str
     warnings: tuple[str, ...] = field(default_factory=tuple)
+    target_km: int | None = None   # Ziel war eine Strecke ("150km #charge")
 
     @property
     def total_cost_eur(self) -> float:
@@ -75,4 +76,5 @@ class ChargePlan:
             "feasible": self.feasible,
             "plan_hash": self.plan_hash,
             "warnings": list(self.warnings),
+            "target_km": self.target_km,
         }

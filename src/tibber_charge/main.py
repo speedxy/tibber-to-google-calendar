@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import os
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -106,6 +107,7 @@ def _plan_charge_targets(
                 f"🚫 Sperrzone {to_local(b.start).strftime('%d.%m. %H:%M')}–"
                 f"{to_local(b.end).strftime('%d.%m. %H:%M')}: {b.summary!r}"
             )
+    targets = _resolve_km_targets(targets, vehicle_status, config)
     targets.sort(key=lambda t: t.deadline)
     targets_by_id = {t.source_event_id: t for t in targets}
     if not targets:
@@ -116,7 +118,8 @@ def _plan_charge_targets(
         car = f" [{t.car_id}]" if t.car_id else ""
         deadline_str = to_local(t.deadline).strftime("%d.%m.%Y %H:%M")
         warn_str = f" ⚠️ {list(t.parse_warnings)}" if t.parse_warnings else ""
-        logging.info(f"  → {t.target_soc}%{car} bis {deadline_str}{warn_str}")
+        km = f" ({t.target_km} km)" if t.target_km else ""
+        logging.info(f"  → {t.target_soc}%{km}{car} bis {deadline_str}{warn_str}")
 
     for a, b in detect_conflicts(targets):
         logging.warning(
@@ -280,7 +283,57 @@ def _minimum_plan(target: ChargeTarget, auto_plan: ChargePlan, buffer_factor: fl
             f"{auto_plan.target_soc}".encode()
         ).hexdigest(),
         warnings=(note,),
+        target_km=target.target_km,
     )
+
+
+# Unter so viel SoC ist range/SoC zu ungenau (Rundung auf ganze Prozent).
+_MIN_SOC_FOR_RANGE = 10
+
+
+def _km_per_percent(vehicle_status: VehicleStatus | None, config) -> float | None:
+    """km pro Prozentpunkt: live aus der Restreichweite, sonst VEHICLE.range_km_at_100."""
+    if (
+        vehicle_status is not None
+        and vehicle_status.range_km
+        and vehicle_status.soc is not None
+        and vehicle_status.soc >= _MIN_SOC_FOR_RANGE
+    ):
+        return vehicle_status.range_km / vehicle_status.soc
+    if config.vehicle.range_km_at_100:
+        return config.vehicle.range_km_at_100 / 100
+    return None
+
+
+def _resolve_km_targets(targets: list, vehicle_status: VehicleStatus | None, config) -> list:
+    """Rechnet km-Ziele in SoC um: Strecke / (km pro %) + Reserve, max. 100 %.
+    Ohne Umrechnungsgrundlage fällt das Ziel weg (lieber nicht planen als raten)."""
+    if all(t.target_km is None for t in targets):
+        return targets
+    km_per_pct = _km_per_percent(vehicle_status, config)
+    reserve = config.charging.km_reserve_soc
+    resolved = []
+    for t in targets:
+        if t.target_km is None:
+            resolved.append(t)
+            continue
+        if km_per_pct is None:
+            logging.warning(
+                f"⏭️ km-Ziel {t.source_event_summary!r} übersprungen: keine Reichweite vom "
+                "Auto und kein VEHICLE.range_km_at_100 gesetzt."
+            )
+            continue
+        soc = math.ceil(t.target_km / km_per_pct) + reserve
+        warnings = t.parse_warnings
+        if soc > 100:
+            warnings += (f"km_ziel_über_100: {soc}%, lade auf 100%",)
+            soc = 100
+        logging.info(
+            f"🛣️ {t.target_km} km ≙ {soc}% ({km_per_pct * 100:.0f} km bei 100 %, "
+            f"+{reserve} Punkte Reserve)"
+        )
+        resolved.append(replace(t, target_soc=soc, parse_warnings=warnings))
+    return resolved
 
 
 def _price_window_end(prices: list[UnifiedPrice]) -> datetime | None:

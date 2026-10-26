@@ -27,7 +27,7 @@ pytest tests/                          # runs the full suite
 pytest tests/test_merger.py -v         # single file
 ```
 
-`tests/conftest.py` injects `src/` into `sys.path`, so no `pip install -e .` needed. Currently 312 tests covering multi-calendar charge targets, merger, EpexPredictor provider + fallback, self-learning price mapping, UnifiedPrice, GSI mapping, penalty curve, both Corrently and Open-Meteo providers (with `responses` HTTP mock), forecast cache lifecycle, dynamic levels, calibration logging (record/match/trim + meta-features), manual + Tessie + Tibber vehicle providers, vehicle cache lifecycle, LinearStrategy planning (incl. 15-min sub-slot expansion + partial allocation), charging sync, Tibber + Vorhersage hash-diff sync (incl. orphan-cleanup auch im Steady-State), gcal events pagination, Tibber day-rollover (yesterday-Cache), Home Assistant client (incl. get_state), `_drive_charging` logic, wallbox plug sensor override, config parsing and the Tibber Data API client (PKCE, token refresh, 401 retry).
+`tests/conftest.py` injects `src/` into `sys.path`, so no `pip install -e .` needed. Currently 322 tests covering multi-calendar charge targets, merger, EpexPredictor provider + fallback, self-learning price mapping, UnifiedPrice, GSI mapping, penalty curve, both Corrently and Open-Meteo providers (with `responses` HTTP mock), forecast cache lifecycle, dynamic levels, calibration logging (record/match/trim + meta-features), manual + Tessie + Tibber vehicle providers, vehicle cache lifecycle, LinearStrategy planning (incl. 15-min sub-slot expansion + partial allocation), charging sync, Tibber + Vorhersage hash-diff sync (incl. orphan-cleanup auch im Steady-State), gcal events pagination, Tibber day-rollover (yesterday-Cache), Home Assistant client (incl. get_state), `_drive_charging` logic, wallbox plug sensor override, config parsing and the Tibber Data API client (PKCE, token refresh, 401 retry).
 
 ## Repo layout
 
@@ -292,6 +292,8 @@ Input events the user creates to specify charge deadlines. Read but never modifi
 - Optional second hashtag → `car_id` (lowercased). `80% #charge #model3` → `car_id="model3"`.
 - Multiple percent values or multiple non-`#charge` hashtags → first one wins, warning recorded in `ChargeTarget.parse_warnings`.
 - SoC outside 1–100 → target is rejected (logged, skipped).
+
+**km-Ziele** (seit 2026-10-26): Statt `%` geht `150km` (`_KM_RE`, `parse_km`), gemeint als Fahrstrecke. `load_charge_targets` setzt dann `target_km` und `target_soc=0` als Platzhalter; `main._resolve_km_targets` rechnet direkt nach dem Laden um: `ceil(km / km_pro_%) + CHARGING.km_reserve_soc` (Default 20), max. 100. km pro % live aus `VehicleStatus.range_km` (Tibber `range.remaining` in Metern) ÷ SoC, ab SoC 10; sonst `VEHICLE.range_km_at_100`; ohne beides fällt das Ziel weg. % und km im Titel → % gilt. `ChargePlan.target_km` steht nur in der Terminbeschreibung („→ 56% (für 150 km)“).
 
 **Deadline = `event.start`** (user decision 2026-05-20). The car must reach `target_soc` *by* event start. `event.end` is ignored. All-day events have no `dateTime`, so they're skipped with a warning.
 

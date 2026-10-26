@@ -21,6 +21,8 @@ class VehicleStatus:
     # True, wenn is_connected vom Stecker-Sensor der Wallbox stammt (sofort aktuell).
     # Nur dann verlässt sich der Planer darauf; Tibber meldet den Stecker verzögert.
     connection_from_wallbox: bool = False
+    # Restreichweite laut Auto (km), für km-Ladeziele. None = Provider liefert keine.
+    range_km: float | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -30,6 +32,7 @@ class VehicleStatus:
             "last_updated_at": self.last_updated_at,
             "vehicle_name": self.vehicle_name,
             "source": self.source,
+            "range_km": self.range_km,
         }
 
 

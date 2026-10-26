@@ -373,9 +373,9 @@ Komplettes `config.json`-Beispiel findest du in `config.example.json`. Die wicht
 | `TIMEZONE` | nein | Zeitzone der Kalendertermine (Default `Europe/Berlin`), unabhängig von der Server-Zeitzone |
 | `FORECAST` | nein | `provider` (Default `epex_predictor`), `fallback_provider` (Default `open_meteo`), `region` (Default `DE`), Open-Meteo-Koordinaten (Default Lübeck), Horizont, Timeout. `enabled=false` → kein Forecast (Tibber-only, wie Ursprungsversion). `calendar_events_enabled=false` → Forecast nur für Planung, keine `#Vorhersage`-Events |
 | `TIBBER_DATA_API` | nein | OAuth-Client (`client_id`, `client_secret`, `redirect_uri`) für den Fahrzeug-Akkustand über Tibber |
-| `VEHICLE` | nein | Provider (`tibber`, `tessie` oder `manual`), `tibber_vehicle_id` bzw. VIN+Token, Batteriekapazität |
+| `VEHICLE` | nein | Provider (`tibber`, `tessie` oder `manual`), `tibber_vehicle_id` bzw. VIN+Token, Batteriekapazität, `range_km_at_100` (Rückfall für km-Ziele) |
 | `WALLBOX` | nein | `gross_kw` / `net_kw` deiner Wallbox (Default 11/10) |
-| `CHARGING` | nein | Puffer, Slot-Länge, Cycle-Warnung, `target_calendar_ids` (Kalender, in denen nach `#charge`-Ladezielen gesucht wird; Default nur `GOOGLE_CALENDAR_ID`), `auto_plan_enabled` / `auto_plan_target_soc` / `auto_plan_min_gap` (Auto-Planung, Default an / 100 % / ab 3 Punkten darunter), `targets_as_minimum` (`#charge`-Ziele nur als Mindest-SoC unter der Auto-Planung, Default aus) |
+| `CHARGING` | nein | Puffer, Slot-Länge, Cycle-Warnung, `target_calendar_ids` (Kalender, in denen nach `#charge`-Ladezielen gesucht wird; Default nur `GOOGLE_CALENDAR_ID`), `auto_plan_enabled` / `auto_plan_target_soc` / `auto_plan_min_gap` (Auto-Planung, Default an / 100 % / ab 3 Punkten darunter), `targets_as_minimum` (`#charge`-Ziele nur als Mindest-SoC unter der Auto-Planung, Default aus), `km_reserve_soc` (Reserve für km-Ziele, Default 20 Punkte) |
 | `HOMEASSISTANT` | nein | Default `enabled=false`. Mit Steuerung: URL+Token+Entity-IDs |
 
 Geheimnisse (`config.json`, `service_account.json`, `tibber_data_token.json`) sind via `.gitignore` ausgeschlossen.
@@ -394,7 +394,10 @@ Du legst einen normalen Termin im Ziel-Kalender an. Format-Beispiele für den Ti
 [80]% #charge                       → 80 % (eckige Klammern erlaubt)
 Abfahrt zur Arbeit 80% #charge      → 80 %, Freitext drumherum egal
 #charge 90%                         → 90 %
+Hamburg 150km #charge               → Strecke: SoC für 150 km + Reserve
 ```
+
+* **Strecke statt Prozent:** `150km` (auch `150 km`) heißt „ich fahre 150 km“. Das Skript rechnet mit der aktuellen Reichweite des Autos (Tibber `range.remaining` ÷ SoC) in Prozent um und schlägt `CHARGING.km_reserve_soc` Prozentpunkte Reserve drauf (Default 20). Liefert das Auto keine Reichweite (oder liegt der SoC unter 10 %), gilt `VEHICLE.range_km_at_100`. Ohne beides wird das Ziel übersprungen. Mehr als 100 % → 100 %. Stehen % und km im Titel, gilt %.
 
 * **Deadline** = Beginn-Zeit des Termins (also die Uhrzeit, zu der das Auto bereit sein muss). Die Dauer/Endzeit wird ignoriert.
 * **All-Day-Events** werden mit Warnung übersprungen (keine konkrete Uhrzeit).

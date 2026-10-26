@@ -91,6 +91,11 @@ def parse_device(device: dict, vehicle_name: str, source: str) -> VehicleStatus:
     is_connected = connector == "connected" or charging == "charging"
     is_charging = charging == "charging"
     last_seen = (device.get("status") or {}).get("lastSeen")
+    # range.remaining kommt in Metern.
+    try:
+        range_km = float(caps["range.remaining"]) / 1000 if caps.get("range.remaining") is not None else None
+    except (TypeError, ValueError):
+        range_km = None
 
     logging.info(
         f"✅ Tibber: SoC={soc}%, Stecker={connector}, Laden={charging}, zuletzt gesehen={last_seen}"
@@ -103,6 +108,7 @@ def parse_device(device: dict, vehicle_name: str, source: str) -> VehicleStatus:
         vehicle_name=vehicle_name,
         source=source,
         raw=None,
+        range_km=range_km,
     )
 
 

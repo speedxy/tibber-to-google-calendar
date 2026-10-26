@@ -114,8 +114,9 @@ _AUTO_PLAN_NOTE = (
 
 def build_target_description(plan: ChargePlan, vehicle_name: str) -> str:
     """Beschreibung für das #charge-Event: alle Blöcke + Gesamtsumme + Warnungen."""
+    km = f" (für {plan.target_km} km)" if plan.target_km else ""
     lines = [
-        f"Ladeplan für {vehicle_name}: SoC {plan.current_soc}% → {plan.target_soc}% "
+        f"Ladeplan für {vehicle_name}: SoC {plan.current_soc}% → {plan.target_soc}%{km} "
         f"({plan.kwh_needed:.1f} kWh, {plan.net_kw:.1f} kW Wallbox-Netto)"
     ]
     if not plan.blocks:

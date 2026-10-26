@@ -146,6 +146,7 @@ def _load_cached_status(cache: VehicleStateCache) -> VehicleStatus | None:
             last_updated_at=d.get("last_updated_at"),
             vehicle_name=d.get("vehicle_name", "Auto"),
             source=d.get("source", "cache"),
+            range_km=d.get("range_km"),
         )
     except (TypeError, ValueError):
         return None

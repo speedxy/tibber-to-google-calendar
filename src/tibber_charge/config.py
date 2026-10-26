@@ -52,6 +52,9 @@ class VehicleConfig:
     # Tibber-spezifisch: externalId (oder Tibber-id) aus `scripts/tibber_data_auth.py --probe`.
     # Nur nötig, wenn mehrere Fahrzeuge im Tibber-Konto sind.
     tibber_vehicle_id: str | None = None
+    # Reichweite bei 100 % in km, Rückfall für km-Ladeziele, wenn der Provider
+    # keine Restreichweite liefert (Tibber liefert sie live).
+    range_km_at_100: float | None = None
     # Manual-spezifisch (Fallback, falls kein Provider verbunden):
     manual_soc: int = 50
     manual_connected: bool = False
@@ -91,6 +94,8 @@ class ChargingConfig:
     # dass jedes Ziel bis zu seiner Deadline erreicht ist. false: Ein offenes
     # Ziel setzt die Auto-Planung aus, bis es erreicht ist.
     targets_as_minimum: bool = False
+    # km-Ladeziele ("150km #charge"): Reserve in Prozentpunkten zusätzlich zur Strecke.
+    km_reserve_soc: int = 20
 
     def targets_or(self, default_calendar_id: str) -> tuple[str, ...]:
         return self.target_calendar_ids or (default_calendar_id,)
@@ -215,6 +220,9 @@ def load_config(base_dir: str) -> Config:
             vin=str(vin_raw) if vin_raw else None,
             api_token=str(token_raw) if token_raw else None,
             tibber_vehicle_id=str(tibber_vehicle_raw) if tibber_vehicle_raw else None,
+            range_km_at_100=(
+                float(vehicle_raw["range_km_at_100"]) if vehicle_raw.get("range_km_at_100") else None
+            ),
             manual_soc=int(vehicle_raw.get("manual_soc", 50)),
             manual_connected=bool(vehicle_raw.get("manual_connected", False)),
             manual_charging=bool(vehicle_raw.get("manual_charging", False)),
@@ -250,6 +258,9 @@ def load_config(base_dir: str) -> Config:
             targets_as_minimum=bool(
                 charging_raw.get("targets_as_minimum", ChargingConfig.targets_as_minimum)
             ),
+            km_reserve_soc=max(0, min(100, int(
+                charging_raw.get("km_reserve_soc", ChargingConfig.km_reserve_soc)
+            ))),
         )
     except (TypeError, ValueError) as e:
         logging.warning(f"⚠️ CHARGING-Block ungültig ({e}). Verwende Defaults.")

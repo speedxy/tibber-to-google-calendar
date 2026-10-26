@@ -31,6 +31,7 @@
         "vin": null,
         "api_token": null,
         "tibber_vehicle_id": null,
+        "range_km_at_100": null,
         "timeout_seconds": 10.0
     },
     "WALLBOX": {
@@ -45,7 +46,8 @@
         "auto_plan_enabled": true,
         "auto_plan_target_soc": 100,
         "auto_plan_min_gap": 3,
-        "targets_as_minimum": false
+        "targets_as_minimum": false,
+        "km_reserve_soc": 20
     },
     "HOMEASSISTANT": {
         "enabled": false,
