@@ -111,6 +111,8 @@ class State:
     # state.json) → Preise lagen bisher in calendar_id.
     calendar_id: str | None = None
     price_calendar_id: str | None = None
+    # Entfernungen zu Termin-Orten (routing.distance_km): Schlüssel → {km|lat/lon, at, error}.
+    routing: dict = field(default_factory=dict)
 
 
 def _state_path(base_dir: str) -> str:
@@ -200,6 +202,7 @@ def load_state(base_dir: str) -> State:
         tibber_events=tibber_events, forecast_events=forecast_events,
         calendar_id=data.get("calendar_id"),
         price_calendar_id=data.get("price_calendar_id"),
+        routing=data.get("routing") if isinstance(data.get("routing"), dict) else {},
     )
 
 

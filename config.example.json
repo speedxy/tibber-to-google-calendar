@@ -49,6 +49,11 @@
         "targets_as_minimum": false,
         "km_reserve_soc": 20
     },
+    "ROUTING": {
+        "enabled": true,
+        "home_address": "Musterstraße 1, 23552 Lübeck",
+        "round_trip": true
+    },
     "HOMEASSISTANT": {
         "enabled": false,
         "base_url": "http://homeassistant.local:8123",

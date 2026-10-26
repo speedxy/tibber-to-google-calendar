@@ -38,6 +38,7 @@ from tibber_charge.prices.mapping import (
 )
 from tibber_charge.prices.merger import unified_prices
 from tibber_charge.prices.types import UnifiedPrice
+from tibber_charge.routing import distance_km, prune_cache
 from tibber_charge.vehicle.base import VehicleStatus
 from tibber_charge.vehicle.cache import fetch_status_with_cache
 from tibber_charge.state import CalendarEventsCache, load_state, save_state, state_lock
@@ -107,6 +108,7 @@ def _plan_charge_targets(
                 f"🚫 Sperrzone {to_local(b.start).strftime('%d.%m. %H:%M')}–"
                 f"{to_local(b.end).strftime('%d.%m. %H:%M')}: {b.summary!r}"
             )
+    targets = _resolve_location_targets(targets, config, state, now)
     targets = _resolve_km_targets(targets, vehicle_status, config)
     targets.sort(key=lambda t: t.deadline)
     targets_by_id = {t.source_event_id: t for t in targets}
@@ -303,6 +305,31 @@ def _km_per_percent(vehicle_status: VehicleStatus | None, config) -> float | Non
     if config.vehicle.range_km_at_100:
         return config.vehicle.range_km_at_100 / 100
     return None
+
+
+def _resolve_location_targets(targets: list, config, state, now: datetime) -> list:
+    """Ziele mit Ort statt % oder km: Entfernung holen und als km-Ziel weitergeben.
+    Ohne Entfernung (Ort unbekannt, Dienst down, Routing aus) fällt das Ziel weg."""
+    resolved = []
+    for t in targets:
+        if t.location is None or t.target_km is not None:
+            resolved.append(t)
+            continue
+        if not config.routing.enabled:
+            logging.warning(f"⏭️ #charge ohne % oder km übersprungen (ROUTING aus): {t.source_event_summary!r}")
+            continue
+        km = distance_km(t.location, config, state.routing, now)
+        if km is None:
+            logging.warning(f"⏭️ #charge ohne Entfernung übersprungen: {t.source_event_summary!r}")
+            continue
+        total = math.ceil(km * (2 if config.routing.round_trip else 1))
+        logging.info(
+            f"🗺️ {t.location!r}: {km:.0f} km"
+            f"{' × 2 (hin und zurück)' if config.routing.round_trip else ''} = {total} km"
+        )
+        resolved.append(replace(t, target_km=total))
+    prune_cache(state.routing, now)
+    return resolved
 
 
 def _resolve_km_targets(targets: list, vehicle_status: VehicleStatus | None, config) -> list:

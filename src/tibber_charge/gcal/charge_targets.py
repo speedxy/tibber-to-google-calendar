@@ -3,7 +3,8 @@
 Title-Spec: ein Hashtag `#charge` (exakt, case-insensitive) + irgendwo eine
 Prozentzahl `XX%` (1–3 Ziffern, optional in Klammern, optional mit Leerzeichen)
 oder eine Strecke `XXXkm`. Die Strecke rechnet `main` mit der Reichweite des
-Autos in einen SoC um (plus Reserve).
+Autos in einen SoC um (plus Reserve). Fehlt beides, gilt der Ort des Termins:
+`main` holt die Entfernung (routing.py) und plant sie wie eine km-Angabe.
 Zusätzliche Hashtags (z.B. `#model3`) gelten als Car-ID. Zusatztext davor/danach
 wird ignoriert.
 
@@ -46,6 +47,8 @@ class ChargeTarget:
     # Strecke aus dem Titel ("150km"). target_soc ist dann bis zur Umrechnung
     # in main._resolve_km_targets nur ein Platzhalter (0).
     target_km: int | None = None
+    # Ort des Termins, wenn weder % noch km im Titel stehen (Platzhalter wie oben).
+    location: str | None = None
 
 
 def parse_title(summary: str) -> tuple[int | None, str | None, list[str]]:
@@ -138,6 +141,12 @@ def load_charge_targets(
 
         target_soc, car_id, warnings = parse_title(summary)
         target_km = parse_km(summary) if "keine_soc_gefunden" in warnings else None
+        location = (event.get("location") or "").strip() or None
+        if target_km is None and "keine_soc_gefunden" in warnings and location:
+            target_soc = 0
+            warnings = [w for w in warnings if w != "keine_soc_gefunden"]
+        else:
+            location = None
         if target_km is not None:
             target_soc = 0
             warnings = [w for w in warnings if w != "keine_soc_gefunden"]
@@ -156,6 +165,7 @@ def load_charge_targets(
                 calendar_id=calendar_id,
                 writable=writable,
                 target_km=target_km,
+                location=location,
             )
         )
 

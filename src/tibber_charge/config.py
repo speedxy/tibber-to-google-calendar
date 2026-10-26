@@ -126,6 +126,23 @@ class HomeAssistantConfig:
 
 
 @dataclass(frozen=True)
+class RoutingConfig:
+    """Entfernung zum Termin-Ort für #charge-Ziele ohne % oder km (OSM, ohne Key).
+
+    Zuhause: home_latitude/home_longitude, sonst home_address (einmal
+    geocodiert), sonst FORECAST.latitude/longitude.
+    """
+    enabled: bool = True
+    home_address: str | None = None
+    home_latitude: float | None = None
+    home_longitude: float | None = None
+    round_trip: bool = True   # Hin- und Rückweg, geladen wird ja zu Hause
+    nominatim_url: str = "https://nominatim.openstreetmap.org"
+    osrm_url: str = "https://router.project-osrm.org"
+    timeout_seconds: float = 10.0
+
+
+@dataclass(frozen=True)
 class TibberDataApiConfig:
     """OAuth-Client für die Tibber Data API (Fahrzeug-Akkustand u.a.).
 
@@ -146,6 +163,7 @@ class Config:
     wallbox: WallboxConfig = field(default_factory=WallboxConfig)
     charging: ChargingConfig = field(default_factory=ChargingConfig)
     homeassistant: HomeAssistantConfig = field(default_factory=HomeAssistantConfig)
+    routing: RoutingConfig = field(default_factory=RoutingConfig)
     tibber_data_api: TibberDataApiConfig | None = None
     # IANA-Zeitzone für Kalendertermine und Anzeige, unabhängig von der Server-TZ.
     timezone: str = DEFAULT_TIMEZONE
@@ -294,6 +312,26 @@ def load_config(base_dir: str) -> Config:
         logging.warning(f"⚠️ TIMEZONE {tz_name!r} unbekannt. Verwende {DEFAULT_TIMEZONE}.")
         tz_name = DEFAULT_TIMEZONE
 
+    routing_raw = data.get("ROUTING") or {}
+    try:
+        routing = RoutingConfig(
+            enabled=bool(routing_raw.get("enabled", True)),
+            home_address=str(routing_raw["home_address"]) if routing_raw.get("home_address") else None,
+            home_latitude=(
+                float(routing_raw["home_latitude"]) if routing_raw.get("home_latitude") is not None else None
+            ),
+            home_longitude=(
+                float(routing_raw["home_longitude"]) if routing_raw.get("home_longitude") is not None else None
+            ),
+            round_trip=bool(routing_raw.get("round_trip", True)),
+            nominatim_url=str(routing_raw.get("nominatim_url", RoutingConfig.nominatim_url)),
+            osrm_url=str(routing_raw.get("osrm_url", RoutingConfig.osrm_url)),
+            timeout_seconds=float(routing_raw.get("timeout_seconds", 10.0)),
+        )
+    except (TypeError, ValueError) as e:
+        logging.warning(f"⚠️ ROUTING-Block ungültig ({e}). Verwende Defaults.")
+        routing = RoutingConfig()
+
     return Config(
         tibber_api_key=data["TIBBER_API_KEY"],
         google_calendar_id=data["GOOGLE_CALENDAR_ID"],
@@ -302,6 +340,7 @@ def load_config(base_dir: str) -> Config:
         wallbox=wallbox,
         charging=charging,
         homeassistant=homeassistant,
+        routing=routing,
         tibber_data_api=tibber_data_api,
         timezone=tz_name,
         price_calendar_id=str(data["PRICE_CALENDAR_ID"]) if data.get("PRICE_CALENDAR_ID") else None,
