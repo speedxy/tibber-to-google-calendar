@@ -412,7 +412,9 @@ def _run_locked(base_dir: str, config) -> None:
     tibber_prices = fetch_with_cache(state, config.tibber_api_key, now)
     forecast_prices, forecast_was_fresh = fetch_forecast_with_cache(state, config, now)
     forecast_prices = _map_forecast_to_tibber(state, tibber_prices, forecast_prices, now)
-    vehicle_status = _apply_plug_sensor(config, fetch_status_with_cache(state, config, now, base_dir))
+    vehicle_status = _apply_full_soc_threshold(
+        config, _apply_plug_sensor(config, fetch_status_with_cache(state, config, now, base_dir))
+    )
 
     # Kalibrierung: jeden Lauf alte Forecasts mit realem Tibber pairen;
     # nur bei fresh-fetch neue Prognose-Samples anlegen. Erfasst werden die
@@ -606,6 +608,19 @@ def _apply_plug_sensor(config, status: VehicleStatus | None) -> VehicleStatus | 
             f"(Fahrzeug-Provider meldete {'eingesteckt' if status.is_connected else 'nicht eingesteckt'})."
         )
     return replace(status, is_connected=connected, connection_from_wallbox=True)
+
+
+def _apply_full_soc_threshold(config, status: VehicleStatus | None) -> VehicleStatus | None:
+    """SoC ab `full_soc_threshold` als 100 % werten.
+
+    Tibber meldet ein volles Auto meist mit 99 %. Ohne Schwelle bliebe ein
+    Plan auf 100 % offen und legte immer wieder ein Mini-Ladefenster an.
+    """
+    threshold = config.charging.full_soc_threshold
+    if status is None or status.soc is None or not threshold <= status.soc < 100:
+        return status
+    logging.info(f"🔋 SoC {status.soc}% liegt ab {threshold}% — gilt als voll (100%).")
+    return replace(status, soc=100)
 
 
 # Bis wann nach der Erinnerungszeit ein Ladeblock "heute Nacht" ist.

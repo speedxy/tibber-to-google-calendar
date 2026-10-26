@@ -47,7 +47,8 @@
         "auto_plan_target_soc": 100,
         "auto_plan_min_gap": 3,
         "targets_as_minimum": false,
-        "km_reserve_soc": 20
+        "km_reserve_soc": 20,
+        "full_soc_threshold": 99
     },
     "ROUTING": {
         "enabled": true,

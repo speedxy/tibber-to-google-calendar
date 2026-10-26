@@ -96,6 +96,9 @@ class ChargingConfig:
     targets_as_minimum: bool = False
     # km-Ladeziele ("150km #charge"): Reserve in Prozentpunkten zusätzlich zur Strecke.
     km_reserve_soc: int = 20
+    # Gemeldeter SoC ab diesem Wert gilt als 100 %. Tibber meldet ein volles Auto
+    # meist mit 99 %, ein Plan auf 100 % bliebe sonst ewig offen.
+    full_soc_threshold: int = 99
 
     def targets_or(self, default_calendar_id: str) -> tuple[str, ...]:
         return self.target_calendar_ids or (default_calendar_id,)
@@ -278,6 +281,9 @@ def load_config(base_dir: str) -> Config:
             ),
             km_reserve_soc=max(0, min(100, int(
                 charging_raw.get("km_reserve_soc", ChargingConfig.km_reserve_soc)
+            ))),
+            full_soc_threshold=max(1, min(100, int(
+                charging_raw.get("full_soc_threshold", ChargingConfig.full_soc_threshold)
             ))),
         )
     except (TypeError, ValueError) as e:
