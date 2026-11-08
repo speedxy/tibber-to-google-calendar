@@ -27,7 +27,7 @@ pytest tests/                          # runs the full suite
 pytest tests/test_merger.py -v         # single file
 ```
 
-`tests/conftest.py` injects `src/` into `sys.path`, so no `pip install -e .` needed. Currently 334 tests covering multi-calendar charge targets, merger, EpexPredictor provider + fallback, self-learning price mapping, UnifiedPrice, GSI mapping, penalty curve, both Corrently and Open-Meteo providers (with `responses` HTTP mock), forecast cache lifecycle, dynamic levels, calibration logging (record/match/trim + meta-features), manual + Tessie + Tibber vehicle providers, vehicle cache lifecycle, LinearStrategy planning (incl. 15-min sub-slot expansion + partial allocation), charging sync, Tibber + Vorhersage hash-diff sync (incl. orphan-cleanup auch im Steady-State), gcal events pagination, Tibber day-rollover (yesterday-Cache), Home Assistant client (incl. get_state), `_drive_charging` logic, wallbox plug sensor override, config parsing and the Tibber Data API client (PKCE, token refresh, 401 retry).
+`tests/conftest.py` injects `src/` into `sys.path`, so no `pip install -e .` needed. Currently 349 tests covering multi-calendar charge targets, merger, EpexPredictor provider + fallback, self-learning price mapping, UnifiedPrice, GSI mapping, penalty curve, both Corrently and Open-Meteo providers (with `responses` HTTP mock), forecast cache lifecycle, dynamic levels, calibration logging (record/match/trim + meta-features), manual + Tessie + Tibber vehicle providers, vehicle cache lifecycle, LinearStrategy planning (incl. 15-min sub-slot expansion + partial allocation), charging sync, Tibber + Vorhersage hash-diff sync (incl. orphan-cleanup auch im Steady-State), gcal events pagination, Tibber day-rollover (yesterday-Cache), Home Assistant client (incl. get_state), `_drive_charging` logic, wallbox plug sensor override, config parsing and the Tibber Data API client (PKCE, token refresh, 401 retry).
 
 ## Repo layout
 
@@ -290,7 +290,7 @@ Input events the user creates to specify charge deadlines. Read but never modifi
 **Title spec** (parsed by `gcal/charge_targets.parse_title`):
 - Must contain a `#charge` hashtag, case-insensitive, **exact-word** match (so `#charging` does **not** match — important, since that's our own output tag).
 - Must contain a percent value: 1–3 digits + optional whitespace + `%`. Optional brackets allowed: `[80]%`, `[ 80 ] %`. Examples that all parse to 80: `80% #charge`, `80 % #charge`, `80%#charge`, `[80]% #charge`, `Drive to work 80% #charge`, `#charge 80%`.
-- Optional second hashtag → `car_id` (lowercased). `80% #charge #model3` → `car_id="model3"`.
+- Optional second hashtag → `car_id` (lowercased). `80% #charge #model3` → `car_id="model3"`. `#auto`/`#noauto` zählen nicht als Car-ID.
 - Multiple percent values or multiple non-`#charge` hashtags → first one wins, warning recorded in `ChargeTarget.parse_warnings`.
 - SoC outside 1–100 → target is rejected (logged, skipped).
 
@@ -311,6 +311,8 @@ Input events the user creates to specify charge deadlines. Read but never modifi
 **Erinnerung „Kabel vergessen“** (`main._remind_unplugged`, nach `_drive_charging`): Mit `HOMEASSISTANT.notify_service` einmal pro Abend Push über `HomeAssistantClient.notify` (`POST /api/services/notify/<name>`), beim ersten Lauf ab `unplugged_reminder_time` (lokal, Default 21:00), wenn die Wallbox `off` meldet (`connection_from_wallbox`) und ein Block vor Erinnerungszeit + `UNPLUGGED_REMINDER_WINDOW` (12 h) liegt. Bewusst abends statt kurz vor dem Block (nachts nutzlos) oder beim Abstecken (dann fährt man gerade los). Merker: `state.hardware.last_unplugged_reminder` (lokales Datum). Nach Mitternacht wird nicht mehr erinnert.
 
 **Lookahead window**: `main.CHARGE_TARGET_LOOKAHEAD` = 7 days. Targets beyond Tibber's day-ahead horizon (24–48 h) are visible but not yet plannable.
+
+**`#auto` / `#noauto`** (seit 2026-11-08, `ChargeTarget.auto_mode` "on"/"off", `parse_auto_mode`; keine Car-IDs): `load_charge_targets` liest bis `AUTO_TAG_LOOKAHEAD` (60 Tage); Ziele hinter 7 Tagen zählen nur, wenn sie einen der Tags tragen, und nur als Schalter (`far_auto_targets`, werden nicht geplant). Irgendein `#noauto` bis zu seiner Deadline → Auto-Planung aus (auch wenn das Ziel schon erreicht ist), sonst irgendein `#auto` → an, sonst `CHARGING.auto_plan_enabled`. `#auto`-Ziele gelten immer als Mindestziel, `#noauto`-Ziele nie, sonst `targets_as_minimum`. Grund: Urlaub mit eingestecktem Auto, die Auto-Planung lud zum günstigsten Preis der nächsten Woche statt vor dem Rückkehr-Termin in 3 Wochen.
 
 ## Conventions
 

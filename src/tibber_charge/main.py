@@ -48,6 +48,9 @@ from tibber_charge.tibber.grouping import group_price_periods
 
 # Fenster, in dem wir nach #charge-Targets im Kalender suchen.
 CHARGE_TARGET_LOOKAHEAD = timedelta(days=7)
+# Weiter voraus zählen nur #auto/#noauto-Ziele, und zwar nur als Schalter für
+# die Auto-Planung (z.B. "80% #charge #noauto" am Rückkehrtag nach dem Urlaub).
+AUTO_TAG_LOOKAHEAD = timedelta(days=60)
 
 
 # Standard-Level für Cron-Läufe (keine Mails). Kann per CLI überschrieben werden.
@@ -89,16 +92,21 @@ def _plan_charge_targets(
     Calendar-Sync, um den Plan in den richtigen Quell-Kalender zu schreiben.
     """
     targets: list = []
+    far_auto_targets: list = []  # hinter CHARGE_TARGET_LOOKAHEAD, nur #auto/#noauto
     blocked: list[tuple[datetime, datetime]] = []
     seen_ids: set[str] = set()
     for calendar_id in config.charging.targets_or(config.google_calendar_id):
         for t in load_charge_targets(
-            calendar_id, creds, time_min=now, time_max=now + CHARGE_TARGET_LOOKAHEAD,
+            calendar_id, creds, time_min=now, time_max=now + AUTO_TAG_LOOKAHEAD,
         ):
             # Derselbe Termin kann über Einladungen in mehreren Kalendern stehen.
-            if t.source_event_id not in seen_ids:
-                seen_ids.add(t.source_event_id)
+            if t.source_event_id in seen_ids:
+                continue
+            seen_ids.add(t.source_event_id)
+            if t.deadline <= now + CHARGE_TARGET_LOOKAHEAD:
                 targets.append(t)
+            elif t.auto_mode is not None:
+                far_auto_targets.append(t)
         # Sperrzonen: Doppelte (gleicher Termin in zwei Kalendern) schaden nicht.
         for b in load_blocked_periods(
             calendar_id, creds, time_min=now, time_max=now + CHARGE_TARGET_LOOKAHEAD,
@@ -122,6 +130,21 @@ def _plan_charge_targets(
         warn_str = f" ⚠️ {list(t.parse_warnings)}" if t.parse_warnings else ""
         km = f" ({t.target_km} km)" if t.target_km else ""
         logging.info(f"  → {t.target_soc}%{km}{car} bis {deadline_str}{warn_str}")
+
+    # #auto/#noauto-Schalter gelten bis zur Deadline ihres Ziels; #noauto gewinnt.
+    auto_modes = {t.auto_mode for t in targets + far_auto_targets if t.auto_mode}
+    for t in sorted(far_auto_targets, key=lambda t: t.deadline):
+        logging.info(
+            f"  → #{'noauto' if t.auto_mode == 'off' else 'auto'} bis "
+            f"{to_local(t.deadline).strftime('%d.%m.%Y %H:%M')}: {t.source_event_summary!r}"
+        )
+    if "off" in auto_modes:
+        auto_enabled = False
+        logging.info("🤖 Auto-Planung per #noauto ausgesetzt.")
+    elif "on" in auto_modes:
+        auto_enabled = True
+    else:
+        auto_enabled = config.charging.auto_plan_enabled
 
     for a, b in detect_conflicts(targets):
         logging.warning(
@@ -150,18 +173,22 @@ def _plan_charge_targets(
     open_in_window = [t for t in in_window if soc is None or t.target_soc > soc]
     # Mindestziel-Modus: offene Ziele unter dem Auto-Ziel setzen die Auto-Planung
     # nicht aus, sondern werden unterwegs garantiert.
+    # #auto macht ein Ziel immer zum Mindestziel, #noauto nie (ist dann eh aus).
     minimum_targets = []
     if (
-        config.charging.targets_as_minimum
-        and soc is not None
+        soc is not None
         and open_in_window
-        and all(t.target_soc <= auto_soc for t in open_in_window)
+        and all(
+            t.target_soc <= auto_soc
+            and (t.auto_mode == "on" or (t.auto_mode is None and config.charging.targets_as_minimum))
+            for t in open_in_window
+        )
         and not auto_full
     ):
         minimum_targets = open_in_window
         open_in_window = []
     if (
-        config.charging.auto_plan_enabled
+        auto_enabled
         and window_end is not None
         and not open_in_window
         and auto_full
@@ -171,7 +198,7 @@ def _plan_charge_targets(
             f"{config.charging.auto_plan_min_gap} Punkte unter {auto_soc}% — kein Nachladen."
         )
     elif (
-        config.charging.auto_plan_enabled
+        auto_enabled
         and window_end is not None
         and not open_in_window
     ):

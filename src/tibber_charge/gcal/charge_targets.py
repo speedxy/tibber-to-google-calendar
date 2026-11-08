@@ -6,7 +6,9 @@ oder eine Strecke `XXXkm`. Die Strecke rechnet `main` mit der Reichweite des
 Autos in einen SoC um (plus Reserve). Fehlt beides, gilt der Ort des Termins:
 `main` holt die Entfernung (routing.py) und plant sie wie eine km-Angabe.
 Zusätzliche Hashtags (z.B. `#model3`) gelten als Car-ID. Zusatztext davor/danach
-wird ignoriert.
+wird ignoriert. `#noauto` schaltet die Auto-Planung bis zur Deadline aus (z.B.
+Urlaub: nur zum Rückkehr-Termin laden), `#auto` erzwingt sie und macht das Ziel
+zum Mindest-SoC darunter (siehe main._plan_charge_targets).
 
 Deadline = `event.start`. Das Auto muss zu Event-Beginn geladen sein.
 
@@ -32,6 +34,8 @@ _HASHTAG_RE = re.compile(r"#(\w+)")
 # Erlaubt optionale Klammern um die Zahl (Spec: "[X]% #charge")
 _SOC_RE = re.compile(r"\[?\s*(\d{1,3})\s*\]?\s*%")
 _KM_RE = re.compile(r"\b(\d{1,4})\s*km\b", re.IGNORECASE)
+# Steuer-Hashtags für die Auto-Planung, keine Car-IDs.
+AUTO_TAGS = {"auto": "on", "noauto": "off"}
 
 
 @dataclass(frozen=True)
@@ -49,6 +53,16 @@ class ChargeTarget:
     target_km: int | None = None
     # Ort des Termins, wenn weder % noch km im Titel stehen (Platzhalter wie oben).
     location: str | None = None
+    # "on" (#auto), "off" (#noauto) oder None (Config entscheidet).
+    auto_mode: str | None = None
+
+
+def parse_auto_mode(summary: str) -> str | None:
+    """#noauto → "off", #auto → "on", sonst None. Beide im Titel → "off"."""
+    modes = {AUTO_TAGS[h.lower()] for h in _HASHTAG_RE.findall(summary) if h.lower() in AUTO_TAGS}
+    if "off" in modes:
+        return "off"
+    return "on" if modes else None
 
 
 def parse_title(summary: str) -> tuple[int | None, str | None, list[str]]:
@@ -62,7 +76,7 @@ def parse_title(summary: str) -> tuple[int | None, str | None, list[str]]:
     if not any(h.lower() == "charge" for h in hashtags):
         return None, None, ["kein_#charge_tag"]
 
-    car_tags = [h for h in hashtags if h.lower() != "charge"]
+    car_tags = [h for h in hashtags if h.lower() != "charge" and h.lower() not in AUTO_TAGS]
     car_id = car_tags[0].lower() if car_tags else None
     if len(car_tags) > 1:
         warnings.append(f"mehrere_car_tags: {car_tags}")
@@ -166,6 +180,7 @@ def load_charge_targets(
                 writable=writable,
                 target_km=target_km,
                 location=location,
+                auto_mode=parse_auto_mode(summary),
             )
         )
 
