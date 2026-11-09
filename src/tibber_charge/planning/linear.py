@@ -53,12 +53,15 @@ class LinearStrategy:
         blocked: Sequence[tuple[datetime, datetime]] = (),
         skip_current_slot: bool = False,
         minimums: Sequence[tuple[datetime, int]] = (),
+        fill_blocked: Sequence[tuple[datetime, datetime]] = (),
     ) -> ChargePlan:
         """`blocked`: Zeiträume, in denen das Auto nicht an der Wallbox hängt
         (#nocharge-Termine). `skip_current_slot`: Auto gerade nicht eingesteckt,
         der laufende Slot ist verloren; geplant wird ab dem nächsten.
         `minimums`: (Deadline, SoC) — Zwischenziele, die unterwegs erreicht sein
-        müssen (#charge-Ziele als Mindest-SoC unter der Auto-Planung)."""
+        müssen (#charge-Ziele als Mindest-SoC unter der Auto-Planung).
+        `fill_blocked`: Zeiträume, in denen nur für `minimums` geladen werden darf,
+        nicht zum Auffüllen auf das Ziel (#noauto-Termine)."""
         warnings: list[str] = []
 
         # 1) Benötigte Energie inkl. Puffer
@@ -134,7 +137,9 @@ class LinearStrategy:
         for ts, p in sorted_by_price:
             if len(chosen) >= slots_needed:
                 break
-            if ts not in taken:
+            if ts not in taken and not any(
+                start < ts + slot_delta and ts < end for start, end in fill_blocked
+            ):
                 chosen.append((ts, p))
                 taken.add(ts)
         chosen.sort(key=lambda tp: tp[1].total)

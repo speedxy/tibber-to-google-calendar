@@ -6,14 +6,14 @@ oder eine Strecke `XXXkm`. Die Strecke rechnet `main` mit der Reichweite des
 Autos in einen SoC um (plus Reserve). Fehlt beides, gilt der Ort des Termins:
 `main` holt die Entfernung (routing.py) und plant sie wie eine km-Angabe.
 Zusätzliche Hashtags (z.B. `#model3`) gelten als Car-ID. Zusatztext davor/danach
-wird ignoriert. `#noauto` schaltet die Auto-Planung bis zur Deadline aus (z.B.
-Urlaub: nur zum Rückkehr-Termin laden), `#auto` erzwingt sie und macht das Ziel
-zum Mindest-SoC darunter (siehe main._plan_charge_targets).
+wird ignoriert.
 
 Deadline = `event.start`. Das Auto muss zu Event-Beginn geladen sein.
 
 `#nocharge`-Termine sind Sperrzonen: Das Auto hängt in dem Zeitraum nicht an
-der Wallbox, der Planer legt dort keine Ladeblöcke hin.
+der Wallbox, der Planer legt dort keine Ladeblöcke hin. `#noauto`-Termine sperren
+nur die Auto-Planung (z.B. Urlaub mit eingestecktem Auto), `#auto`-Termine
+erlauben sie auch bei `auto_plan_enabled=false`.
 """
 from __future__ import annotations
 
@@ -34,8 +34,6 @@ _HASHTAG_RE = re.compile(r"#(\w+)")
 # Erlaubt optionale Klammern um die Zahl (Spec: "[X]% #charge")
 _SOC_RE = re.compile(r"\[?\s*(\d{1,3})\s*\]?\s*%")
 _KM_RE = re.compile(r"\b(\d{1,4})\s*km\b", re.IGNORECASE)
-# Steuer-Hashtags für die Auto-Planung, keine Car-IDs.
-AUTO_TAGS = {"auto": "on", "noauto": "off"}
 
 
 @dataclass(frozen=True)
@@ -53,16 +51,6 @@ class ChargeTarget:
     target_km: int | None = None
     # Ort des Termins, wenn weder % noch km im Titel stehen (Platzhalter wie oben).
     location: str | None = None
-    # "on" (#auto), "off" (#noauto) oder None (Config entscheidet).
-    auto_mode: str | None = None
-
-
-def parse_auto_mode(summary: str) -> str | None:
-    """#noauto → "off", #auto → "on", sonst None. Beide im Titel → "off"."""
-    modes = {AUTO_TAGS[h.lower()] for h in _HASHTAG_RE.findall(summary) if h.lower() in AUTO_TAGS}
-    if "off" in modes:
-        return "off"
-    return "on" if modes else None
 
 
 def parse_title(summary: str) -> tuple[int | None, str | None, list[str]]:
@@ -76,7 +64,7 @@ def parse_title(summary: str) -> tuple[int | None, str | None, list[str]]:
     if not any(h.lower() == "charge" for h in hashtags):
         return None, None, ["kein_#charge_tag"]
 
-    car_tags = [h for h in hashtags if h.lower() != "charge" and h.lower() not in AUTO_TAGS]
+    car_tags = [h for h in hashtags if h.lower() != "charge"]
     car_id = car_tags[0].lower() if car_tags else None
     if len(car_tags) > 1:
         warnings.append(f"mehrere_car_tags: {car_tags}")
@@ -180,7 +168,6 @@ def load_charge_targets(
                 writable=writable,
                 target_km=target_km,
                 location=location,
-                auto_mode=parse_auto_mode(summary),
             )
         )
 
@@ -208,8 +195,32 @@ def load_blocked_periods(
     time_min: datetime,
     time_max: datetime,
 ) -> list[BlockedPeriod]:
-    """Liest #nocharge-Termine (auch ganztägige). Laufende Termine zählen mit,
-    die Google-API filtert `timeMin` gegen das Terminende."""
+    """Liest #nocharge-Termine (auch ganztägige)."""
+    return load_tagged_periods(calendar_id, creds, time_min, time_max, "nocharge")
+
+
+def load_auto_periods(
+    calendar_id: str,
+    creds: Credentials,
+    time_min: datetime,
+    time_max: datetime,
+) -> tuple[list[BlockedPeriod], list[BlockedPeriod]]:
+    """Liest (#auto-, #noauto-)Termine: Zeiträume mit/ohne Auto-Planung."""
+    return (
+        load_tagged_periods(calendar_id, creds, time_min, time_max, "auto"),
+        load_tagged_periods(calendar_id, creds, time_min, time_max, "noauto"),
+    )
+
+
+def load_tagged_periods(
+    calendar_id: str,
+    creds: Credentials,
+    time_min: datetime,
+    time_max: datetime,
+    tag: str,
+) -> list[BlockedPeriod]:
+    """Liest Termine mit `#<tag>` (exaktes Hashtag-Wort, auch ganztägige).
+    Laufende Termine zählen mit, die Google-API filtert `timeMin` gegen das Terminende."""
     try:
         service = build("calendar", "v3", credentials=creds)
         response = service.events().list(
@@ -218,22 +229,22 @@ def load_blocked_periods(
             timeMax=time_max.isoformat(),
             singleEvents=True,
             orderBy="startTime",
-            q="#nocharge",
+            q=f"#{tag}",
         ).execute()
     except HttpError as error:
-        logging.error(f"❌ Fehler beim Lesen der #nocharge-Termine: {error}")
+        logging.error(f"❌ Fehler beim Lesen der #{tag}-Termine: {error}")
         return []
 
     periods: list[BlockedPeriod] = []
     for event in response.get("items", []):
         summary = event.get("summary", "")
-        if not any(h.lower() == "nocharge" for h in _HASHTAG_RE.findall(summary)):
+        if not any(h.lower() == tag for h in _HASHTAG_RE.findall(summary)):
             continue
         try:
             start = _event_time(event.get("start", {}))
             end = _event_time(event.get("end", {}))
         except (KeyError, ValueError, TypeError) as e:
-            logging.warning(f"⏭️ Unparsbare Zeit in #nocharge-Termin {summary!r}: {e}")
+            logging.warning(f"⏭️ Unparsbare Zeit in #{tag}-Termin {summary!r}: {e}")
             continue
         if end > start:
             periods.append(BlockedPeriod(start=start, end=end, summary=summary))

@@ -397,11 +397,7 @@ Abfahrt zur Arbeit 80% #charge      → 80 %, Freitext drumherum egal
 #charge 90%                         → 90 %
 Hamburg 150km #charge               → Strecke: SoC für 150 km + Reserve
 Besuch Oma #charge  (Ort: Hamburg)  → Strecke aus dem Termin-Ort, hin und zurück
-Rückkehr Urlaub 80% #charge #noauto → bis dahin keine Auto-Planung, nur dieses Ziel
-Arbeit 40% #charge #auto            → Auto-Planung läuft weiter, 40 % sind garantiert
 ```
-
-* **`#noauto` / `#auto`:** überschreiben die Auto-Planung (`auto_plan_enabled`, `targets_as_minimum`) bis zum Beginn dieses Termins. `#noauto` schaltet sie aus: Das Auto lädt nur noch für die `#charge`-Ziele. Gedacht für den Urlaub mit eingestecktem Auto: Ohne `#noauto` lädt die Auto-Planung auf 100 % zum günstigsten Preis der nächsten Woche, mit `#noauto` am Rückkehr-Termin wird erst geladen, wenn der Termin ins 7-Tage-Fenster rückt, dann zu den günstigsten Preisen davor. `#auto` schaltet die Auto-Planung ein (auch bei `auto_plan_enabled: false`) und macht das Ziel zum Mindest-SoC. Beide Hashtags werden bis 60 Tage im Voraus gelesen, sonst nur `#charge`-Ziele der nächsten 7 Tage. Stehen beide in Kalender-Terminen, gewinnt `#noauto`.
 
 * **Strecke statt Prozent:** `150km` (auch `150 km`) heißt „ich fahre 150 km“. Das Skript rechnet mit der aktuellen Reichweite des Autos (Tibber `range.remaining` ÷ SoC) in Prozent um und schlägt `CHARGING.km_reserve_soc` Prozentpunkte Reserve drauf (Default 20). Liefert das Auto keine Reichweite (oder liegt der SoC unter 10 %), gilt `VEHICLE.range_km_at_100`. Ohne beides wird das Ziel übersprungen. Mehr als 100 % → 100 %. Stehen % und km im Titel, gilt %.
 * **Ort statt Zahl:** Steht weder % noch km im Titel, aber ein Ort im Termin, holt das Skript die Straßenentfernung von zu Hause (OpenStreetMap: Nominatim + OSRM, ohne API-Key) und plant sie wie eine km-Angabe, standardmäßig hin und zurück (`ROUTING.round_trip`). Zuhause ist `ROUTING.home_latitude`/`home_longitude`, sonst `ROUTING.home_address`, sonst der Standort aus `FORECAST`. Entfernungen werden 30 Tage in `state.json` gecacht, nicht gefundene Orte nach 6 Stunden erneut versucht. Ohne Entfernung wird das Ziel übersprungen.
@@ -422,6 +418,18 @@ Urlaub #nocharge                    → ganztägig über mehrere Tage
 ```
 
 Der Akkuverbrauch während der Abwesenheit ist nicht bekannt. Wer danach einen bestimmten Stand braucht, legt dafür einen `#charge`-Termin an; das Skript plant nach der Rückkehr mit dem dann gemeldeten SoC neu.
+
+### **Auto-Planung zeitweise aus/an (`#noauto`, `#auto`)**
+
+Ein Termin mit `#noauto` im Titel sperrt für seine Dauer nur die Auto-Planung. Gedacht ist das für den Urlaub mit eingestecktem Auto: Ohne `#noauto` lädt die Auto-Planung auf 100 % zum günstigsten Preis der nächsten Woche, obwohl das Auto erst in drei Wochen gebraucht wird. `#charge`-Ziele laden auch im `#noauto`-Zeitraum, mit `targets_as_minimum` aber nur so viel, wie das Ziel braucht. Nach dem Termin lädt die Auto-Planung wieder normal.
+
+```
+Urlaub #noauto                      → ganztägig über drei Wochen: keine Auto-Planung
+Rückkehr 60% #charge                → optional: Stand bei der Rückkehr, geladen zu den
+                                       günstigsten Stunden der Woche davor
+```
+
+`#auto` geht in die andere Richtung: Bei `CHARGING.auto_plan_enabled: false` darf die Auto-Planung während eines `#auto`-Termins laden. Überschneiden sich beide, gilt `#noauto`. Gelesen wird aus denselben Kalendern wie die `#charge`-Ziele.
 
 ### **Auto nicht eingesteckt**
 

@@ -14,6 +14,7 @@ from tibber_charge.gcal.auth import authenticate
 from tibber_charge.gcal.charge_targets import (
     ChargeTarget,
     detect_conflicts,
+    load_auto_periods,
     load_blocked_periods,
     load_charge_targets,
 )
@@ -48,9 +49,6 @@ from tibber_charge.tibber.grouping import group_price_periods
 
 # Fenster, in dem wir nach #charge-Targets im Kalender suchen.
 CHARGE_TARGET_LOOKAHEAD = timedelta(days=7)
-# Weiter voraus zählen nur #auto/#noauto-Ziele, und zwar nur als Schalter für
-# die Auto-Planung (z.B. "80% #charge #noauto" am Rückkehrtag nach dem Urlaub).
-AUTO_TAG_LOOKAHEAD = timedelta(days=60)
 
 
 # Standard-Level für Cron-Läufe (keine Mails). Kann per CLI überschrieben werden.
@@ -92,21 +90,18 @@ def _plan_charge_targets(
     Calendar-Sync, um den Plan in den richtigen Quell-Kalender zu schreiben.
     """
     targets: list = []
-    far_auto_targets: list = []  # hinter CHARGE_TARGET_LOOKAHEAD, nur #auto/#noauto
     blocked: list[tuple[datetime, datetime]] = []
+    auto_periods: list[tuple[datetime, datetime]] = []    # #auto
+    noauto_periods: list[tuple[datetime, datetime]] = []  # #noauto
     seen_ids: set[str] = set()
     for calendar_id in config.charging.targets_or(config.google_calendar_id):
         for t in load_charge_targets(
-            calendar_id, creds, time_min=now, time_max=now + AUTO_TAG_LOOKAHEAD,
+            calendar_id, creds, time_min=now, time_max=now + CHARGE_TARGET_LOOKAHEAD,
         ):
             # Derselbe Termin kann über Einladungen in mehreren Kalendern stehen.
-            if t.source_event_id in seen_ids:
-                continue
-            seen_ids.add(t.source_event_id)
-            if t.deadline <= now + CHARGE_TARGET_LOOKAHEAD:
+            if t.source_event_id not in seen_ids:
+                seen_ids.add(t.source_event_id)
                 targets.append(t)
-            elif t.auto_mode is not None:
-                far_auto_targets.append(t)
         # Sperrzonen: Doppelte (gleicher Termin in zwei Kalendern) schaden nicht.
         for b in load_blocked_periods(
             calendar_id, creds, time_min=now, time_max=now + CHARGE_TARGET_LOOKAHEAD,
@@ -116,6 +111,16 @@ def _plan_charge_targets(
                 f"🚫 Sperrzone {to_local(b.start).strftime('%d.%m. %H:%M')}–"
                 f"{to_local(b.end).strftime('%d.%m. %H:%M')}: {b.summary!r}"
             )
+        on, off = load_auto_periods(
+            calendar_id, creds, time_min=now, time_max=now + CHARGE_TARGET_LOOKAHEAD,
+        )
+        for periods, sink, label in ((on, auto_periods, "#auto"), (off, noauto_periods, "#noauto")):
+            for b in periods:
+                sink.append((b.start, b.end))
+                logging.info(
+                    f"🤖 {label} {to_local(b.start).strftime('%d.%m. %H:%M')}–"
+                    f"{to_local(b.end).strftime('%d.%m. %H:%M')}: {b.summary!r}"
+                )
     targets = _resolve_location_targets(targets, config, state, now)
     targets = _resolve_km_targets(targets, vehicle_status, config)
     targets.sort(key=lambda t: t.deadline)
@@ -131,21 +136,6 @@ def _plan_charge_targets(
         km = f" ({t.target_km} km)" if t.target_km else ""
         logging.info(f"  → {t.target_soc}%{km}{car} bis {deadline_str}{warn_str}")
 
-    # #auto/#noauto-Schalter gelten bis zur Deadline ihres Ziels; #noauto gewinnt.
-    auto_modes = {t.auto_mode for t in targets + far_auto_targets if t.auto_mode}
-    for t in sorted(far_auto_targets, key=lambda t: t.deadline):
-        logging.info(
-            f"  → #{'noauto' if t.auto_mode == 'off' else 'auto'} bis "
-            f"{to_local(t.deadline).strftime('%d.%m.%Y %H:%M')}: {t.source_event_summary!r}"
-        )
-    if "off" in auto_modes:
-        auto_enabled = False
-        logging.info("🤖 Auto-Planung per #noauto ausgesetzt.")
-    elif "on" in auto_modes:
-        auto_enabled = True
-    else:
-        auto_enabled = config.charging.auto_plan_enabled
-
     for a, b in detect_conflicts(targets):
         logging.warning(
             f"⚠️ Konflikt: zwei Ladeziele mit gleicher Deadline {a.deadline.isoformat()} — "
@@ -158,6 +148,13 @@ def _plan_charge_targets(
     # weiter (leer) geplant, Ziele hinter dem Fenster deckt der Auto-Plan ab.
     window_end = _price_window_end(merged_prices)
     soc = vehicle_status.soc if vehicle_status is not None else None
+    # #noauto/#auto-Termine: Zeiträume, in denen die Auto-Planung nicht auffüllen
+    # darf. Ohne auto_plan_enabled ist alles außerhalb von #auto-Terminen gesperrt.
+    auto_enabled = config.charging.auto_plan_enabled
+    auto_blocked = list(noauto_periods)
+    if not auto_enabled and window_end is not None:
+        auto_enabled = any(s < window_end and e > now for s, e in auto_periods)
+        auto_blocked += _gaps(auto_periods, now - timedelta(days=1), window_end)
     in_window = [t for t in targets if window_end is not None and t.deadline <= window_end]
     # Hysterese: Neu gestartet wird erst ab auto_plan_min_gap unter dem Ziel,
     # ein laufender Auto-Plan (letzter Lauf hatte noch kWh offen) lädt bis zum Ziel.
@@ -173,16 +170,12 @@ def _plan_charge_targets(
     open_in_window = [t for t in in_window if soc is None or t.target_soc > soc]
     # Mindestziel-Modus: offene Ziele unter dem Auto-Ziel setzen die Auto-Planung
     # nicht aus, sondern werden unterwegs garantiert.
-    # #auto macht ein Ziel immer zum Mindestziel, #noauto nie (ist dann eh aus).
     minimum_targets = []
     if (
-        soc is not None
+        config.charging.targets_as_minimum
+        and soc is not None
         and open_in_window
-        and all(
-            t.target_soc <= auto_soc
-            and (t.auto_mode == "on" or (t.auto_mode is None and config.charging.targets_as_minimum))
-            for t in open_in_window
-        )
+        and all(t.target_soc <= auto_soc for t in open_in_window)
         and not auto_full
     ):
         minimum_targets = open_in_window
@@ -262,6 +255,7 @@ def _plan_charge_targets(
                 [(m.deadline, m.target_soc) for m in minimum_targets]
                 if t.source_event_id == AUTO_PLAN_TARGET_ID else ()
             ),
+            fill_blocked=auto_blocked if t.source_event_id == AUTO_PLAN_TARGET_ID else (),
         )
         plans.append(plan)
         _log_plan(t, plan)
@@ -270,6 +264,23 @@ def _plan_charge_targets(
                 plans.append(_minimum_plan(m, plan, config.charging.buffer_factor))
 
     return plans, targets_by_id
+
+
+def _gaps(
+    periods: list[tuple[datetime, datetime]], start: datetime, end: datetime,
+) -> list[tuple[datetime, datetime]]:
+    """Lücken zwischen den Zeiträumen innerhalb [start, end)."""
+    gaps = []
+    cursor = start
+    for s, e in sorted(periods):
+        if s > cursor:
+            gaps.append((cursor, min(s, end)))
+        cursor = max(cursor, e)
+        if cursor >= end:
+            break
+    if cursor < end:
+        gaps.append((cursor, end))
+    return [(s, e) for s, e in gaps if e > s]
 
 
 def _minimum_plan(target: ChargeTarget, auto_plan: ChargePlan, buffer_factor: float) -> ChargePlan:
@@ -422,12 +433,17 @@ def _log_plan(target, plan: ChargePlan) -> None:
     # Hinweise zu machbaren Plänen (Ziel schon erreicht, Prognose-Anteil, viele
     # Blöcke) nur als INFO: sonst schreibt jeder 15-min-Cron-Lauf sie ins Log.
     # WARNING nur, wenn das Ziel nicht erreichbar ist.
-    if not plan.feasible:
+    # Die Auto-Planung lädt nur „so voll wie möglich“; bleibt sie wegen Sperrzonen
+    # oder #noauto unter dem Ziel, ist das kein Fehler.
+    is_auto = getattr(target, "source_event_id", None) == AUTO_PLAN_TARGET_ID
+    if not plan.feasible and is_auto:
+        logging.info("ℹ️ Auto-Planung erreicht ihr Ziel im Preisfenster nicht (Sperrzonen/#noauto).")
+    elif not plan.feasible:
         logging.warning(
             f"⚠️ Ladeziel {target_label} bis {to_local(plan.deadline).strftime('%d.%m. %H:%M')} "
             f"ist mit den verfügbaren Slots NICHT erreichbar."
         )
-    log = logging.warning if not plan.feasible else logging.info
+    log = logging.warning if not plan.feasible and not is_auto else logging.info
     for w in plan.warnings:
         log(f"  {w}")
 
