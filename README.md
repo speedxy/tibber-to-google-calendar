@@ -375,7 +375,7 @@ Komplettes `config.json`-Beispiel findest du in `config.example.json`. Die wicht
 | `TIBBER_DATA_API` | nein | OAuth-Client (`client_id`, `client_secret`, `redirect_uri`) für den Fahrzeug-Akkustand über Tibber |
 | `VEHICLE` | nein | Provider (`tibber`, `tessie` oder `manual`), `tibber_vehicle_id` bzw. VIN+Token, Batteriekapazität, `range_km_at_100` (Rückfall für km-Ziele) |
 | `WALLBOX` | nein | `gross_kw` / `net_kw` deiner Wallbox (Default 11/10) |
-| `CHARGING` | nein | Puffer, Slot-Länge, Cycle-Warnung, `target_calendar_ids` (Kalender, in denen nach `#charge`-Ladezielen gesucht wird; Default nur `GOOGLE_CALENDAR_ID`), `auto_plan_enabled` / `auto_plan_target_soc` / `auto_plan_min_gap` (Auto-Planung, Default an / 100 % / ab 3 Punkten darunter), `targets_as_minimum` (`#charge`-Ziele nur als Mindest-SoC unter der Auto-Planung, Default aus), `km_reserve_soc` (Reserve für km-Ziele, Default 20 Punkte), `full_soc_threshold` (gemeldeter SoC ab diesem Wert gilt als 100 %, Default 99) |
+| `CHARGING` | nein | Puffer, Slot-Länge, Cycle-Warnung, `target_calendar_ids` (Kalender, in denen nach `#charge`-Ladezielen gesucht wird; Default nur `GOOGLE_CALENDAR_ID`), `auto_plan_enabled` / `auto_plan_target_soc` / `auto_plan_min_gap` (Auto-Planung, Default an / 100 % / ab 3 Punkten darunter), `targets_as_minimum` (`#charge`-Ziele nur als Mindest-SoC unter der Auto-Planung, Default aus), `noauto_cheap_percentile` (in `#noauto`-Zeiträumen trotzdem in den günstigsten X % der letzten 30 Tage laden, Default 5, 0 = aus), `km_reserve_soc` (Reserve für km-Ziele, Default 20 Punkte), `full_soc_threshold` (gemeldeter SoC ab diesem Wert gilt als 100 %, Default 99) |
 | `ROUTING` | nein | Zuhause (`home_latitude`/`home_longitude` oder `home_address`), `round_trip` (Default an), `enabled`, eigene `nominatim_url`/`osrm_url` |
 | `HOMEASSISTANT` | nein | Default `enabled=false`. Mit Steuerung: URL+Token+Entity-IDs |
 
@@ -422,6 +422,8 @@ Der Akkuverbrauch während der Abwesenheit ist nicht bekannt. Wer danach einen b
 ### **Auto-Planung zeitweise aus/an (`#noauto`, `#auto`)**
 
 Ein Termin mit `#noauto` im Titel sperrt für seine Dauer nur die Auto-Planung. Gedacht ist das für den Urlaub mit eingestecktem Auto: Ohne `#noauto` lädt die Auto-Planung auf 100 % zum günstigsten Preis der nächsten Woche, obwohl das Auto erst in drei Wochen gebraucht wird. `#charge`-Ziele laden auch im `#noauto`-Zeitraum, mit `targets_as_minimum` aber nur so viel, wie das Ziel braucht. Nach dem Termin lädt die Auto-Planung wieder normal.
+
+Ausnahme: Außergewöhnlich günstige Stunden nutzt die Auto-Planung auch im `#noauto`-Zeitraum. Als außergewöhnlich günstig gilt eine Stunde, wenn ihr Preis zu den günstigsten `CHARGING.noauto_cheap_percentile` Prozent der letzten 30 Tage gehört (Default 5, `0` schaltet die Ausnahme ab). Die Schwelle passt sich so der Jahreszeit an; die Historie holt das Skript einmal täglich von Tibber.
 
 ```
 Urlaub #noauto                      → ganztägig über drei Wochen: keine Auto-Planung

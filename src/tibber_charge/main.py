@@ -44,6 +44,7 @@ from tibber_charge.vehicle.base import VehicleStatus
 from tibber_charge.vehicle.cache import fetch_status_with_cache
 from tibber_charge.state import CalendarEventsCache, load_state, save_state, state_lock
 from tibber_charge.tibber.cache import fetch_with_cache
+from tibber_charge.tibber.history import cheap_threshold
 from tibber_charge.tibber.grouping import group_price_periods
 
 
@@ -152,6 +153,17 @@ def _plan_charge_targets(
     # darf. Ohne auto_plan_enabled ist alles außerhalb von #auto-Terminen gesperrt.
     auto_enabled = config.charging.auto_plan_enabled
     auto_blocked = list(noauto_periods)
+    if noauto_periods and window_end is not None:
+        # Außergewöhnlich günstige Stunden (Quantil der letzten 30 Tage) bleiben frei.
+        threshold = cheap_threshold(
+            state, config.tibber_api_key, now, config.charging.noauto_cheap_percentile,
+        )
+        if threshold is not None:
+            logging.info(
+                f"🤖 #noauto: geladen wird nur unter {threshold * 100:.1f} ct "
+                f"(günstigste {config.charging.noauto_cheap_percentile:g} % der letzten 30 Tage)."
+            )
+            auto_blocked = _expensive_parts(noauto_periods, merged_prices, threshold)
     if not auto_enabled and window_end is not None:
         auto_enabled = any(s < window_end and e > now for s, e in auto_periods)
         auto_blocked += _gaps(auto_periods, now - timedelta(days=1), window_end)
@@ -264,6 +276,25 @@ def _plan_charge_targets(
                 plans.append(_minimum_plan(m, plan, config.charging.buffer_factor))
 
     return plans, targets_by_id
+
+
+def _expensive_parts(
+    periods: list[tuple[datetime, datetime]],
+    prices: list[UnifiedPrice],
+    threshold: float,
+) -> list[tuple[datetime, datetime]]:
+    """Teile der Zeiträume, deren Preis über `threshold` liegt oder unbekannt ist."""
+    starts = [parser.isoparse(p.startsAt) for p in prices]
+    cheap = [
+        (s, starts[i + 1] if i + 1 < len(starts) else s + timedelta(hours=1))
+        for i, (s, p) in enumerate(zip(starts, prices))
+        if p.total <= threshold
+    ]
+    result = []
+    for start, end in periods:
+        inner = [(max(s, start), min(e, end)) for s, e in cheap if s < end and e > start]
+        result += _gaps(inner, start, end)
+    return result
 
 
 def _gaps(

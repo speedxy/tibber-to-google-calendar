@@ -94,6 +94,9 @@ class ChargingConfig:
     # dass jedes Ziel bis zu seiner Deadline erreicht ist. false: Ein offenes
     # Ziel setzt die Auto-Planung aus, bis es erreicht ist.
     targets_as_minimum: bool = False
+    # In #noauto-Zeiträumen darf die Auto-Planung trotzdem in Stunden laden, die
+    # zu den günstigsten so-vielen Prozent der letzten 30 Tage gehören. 0 = nie.
+    noauto_cheap_percentile: float = 5.0
     # km-Ladeziele ("150km #charge"): Reserve in Prozentpunkten zusätzlich zur Strecke.
     km_reserve_soc: int = 20
     # Gemeldeter SoC ab diesem Wert gilt als 100 %. Tibber meldet ein volles Auto
@@ -279,6 +282,9 @@ def load_config(base_dir: str) -> Config:
             targets_as_minimum=bool(
                 charging_raw.get("targets_as_minimum", ChargingConfig.targets_as_minimum)
             ),
+            noauto_cheap_percentile=max(0.0, min(100.0, float(
+                charging_raw.get("noauto_cheap_percentile", ChargingConfig.noauto_cheap_percentile)
+            ))),
             km_reserve_soc=max(0, min(100, int(
                 charging_raw.get("km_reserve_soc", ChargingConfig.km_reserve_soc)
             ))),

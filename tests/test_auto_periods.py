@@ -39,7 +39,8 @@ def _prices(hours: int = 24) -> list[UnifiedPrice]:
 def _config(auto: bool = True, minimum: bool = False):
     return SimpleNamespace(
         google_calendar_id="cal",
-        charging=SimpleNamespace(
+        tibber_api_key="key",
+        charging=SimpleNamespace(noauto_cheap_percentile=5.0,
             targets_or=lambda default: (default,), auto_plan_enabled=auto, auto_plan_target_soc=100,
             auto_plan_min_gap=3, targets_as_minimum=minimum,
             buffer_factor=1.0, slot_minutes=60, max_cycles_warning=3,
@@ -64,9 +65,10 @@ def _target(deadline_h, soc):
                         calendar_id="cal")
 
 
-def _run(*, targets=(), on=(), off=(), config=None, soc=70):
+def _run(*, targets=(), on=(), off=(), config=None, soc=70, threshold=None):
     with patch("tibber_charge.main.load_charge_targets", return_value=list(targets)), \
-         patch("tibber_charge.main.load_auto_periods", return_value=(list(on), list(off))):
+         patch("tibber_charge.main.load_auto_periods", return_value=(list(on), list(off))), \
+         patch("tibber_charge.main.cheap_threshold", return_value=threshold):
         plans, _ = _plan_charge_targets(config or _config(), None, State(), _status(soc), _prices(), NOW)
     return {p.target_event_id: p for p in plans}
 
@@ -122,3 +124,72 @@ def test_gaps():
     assert _gaps([(NOW + 2 * H, NOW + 4 * H), (NOW + 3 * H, NOW + 5 * H)], s, e) == [
         (s, NOW + 2 * H), (NOW + 5 * H, e)]
     assert _gaps([(NOW - H, NOW + 11 * H)], s, e) == []
+
+
+def test_noauto_laedt_in_aussergewoehnlich_guenstigen_stunden():
+    # Schwelle 0,10 €: die Stunden 5–8 sind „günstigste 5 %“ → dort darf geladen werden.
+    plans = _run(off=[_period(-24, 24 * 21)], threshold=0.10, soc=70)
+    blocks = plans[AUTO_PLAN_TARGET_ID].blocks
+    assert [(b.start, b.end) for b in blocks] == [(NOW + 5 * H, NOW + 7 * H)]
+
+
+def test_noauto_schwelle_zu_niedrig_laedt_nicht():
+    plans = _run(off=[_period(-24, 24 * 21)], threshold=0.05)
+    assert plans[AUTO_PLAN_TARGET_ID].blocks == ()
+
+
+def test_expensive_parts():
+    from tibber_charge.main import _expensive_parts
+    parts = _expensive_parts([(NOW + 4 * H, NOW + 10 * H)], _prices(), 0.10)
+    assert parts == [(NOW + 4 * H, NOW + 5 * H), (NOW + 9 * H, NOW + 10 * H)]
+
+
+# ---- Preishistorie ----
+
+def test_percentile():
+    from tibber_charge.tibber.history import percentile
+    values = [i / 100 for i in range(1, 101)]
+    assert percentile(values, 5) == 0.05
+    assert percentile(values, 0.1) == 0.01
+    assert percentile(values, 100) == 1.0
+
+
+def test_cheap_threshold_holt_einmal_pro_tag():
+    from tibber_charge.tibber import history
+    st = State()
+    totals = [i / 1000 for i in range(720)]
+    with patch.object(history, "fetch_price_history", return_value=totals) as fetch:
+        assert history.cheap_threshold(st, "k", NOW, 5) == pytest.approx(0.035)
+        assert history.cheap_threshold(st, "k", NOW + 23 * H, 5) == pytest.approx(0.035)
+        assert fetch.call_count == 1
+        history.cheap_threshold(st, "k", NOW + 25 * H, 5)
+        assert fetch.call_count == 2
+    assert history.cheap_threshold(st, "k", NOW, 0) is None
+
+
+def test_cheap_threshold_fehler_nutzt_cache_und_wartet():
+    import requests
+    from tibber_charge.tibber import history
+    st = State()
+    st.price_history = {"fetched_at": (NOW - 48 * H).isoformat(), "totals": [0.2] * 720}
+    with patch.object(history, "fetch_price_history", side_effect=requests.ConnectionError("x")) as fetch:
+        assert history.cheap_threshold(st, "k", NOW, 5) == 0.2
+        history.cheap_threshold(st, "k", NOW + timedelta(minutes=15), 5)
+        assert fetch.call_count == 1
+
+
+def test_cheap_threshold_zu_wenig_historie():
+    from tibber_charge.tibber import history
+    st = State()
+    with patch.object(history, "fetch_price_history", return_value=[0.2] * 24):
+        assert history.cheap_threshold(st, "k", NOW, 5) is None
+
+
+def test_config_noauto_cheap_percentile(tmp_path):
+    import json
+    from tibber_charge.config import load_config
+    base = {"TIBBER_API_KEY": "k", "GOOGLE_CALENDAR_ID": "c"}
+    (tmp_path / "config.json").write_text(json.dumps(base))
+    assert load_config(str(tmp_path)).charging.noauto_cheap_percentile == 5.0
+    (tmp_path / "config.json").write_text(json.dumps({**base, "CHARGING": {"noauto_cheap_percentile": 0}}))
+    assert load_config(str(tmp_path)).charging.noauto_cheap_percentile == 0.0
