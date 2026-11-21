@@ -40,7 +40,7 @@ def _config(auto: bool = True, minimum: bool = False):
     return SimpleNamespace(
         google_calendar_id="cal",
         tibber_api_key="key",
-        charging=SimpleNamespace(noauto_cheap_percentile=5.0,
+        charging=SimpleNamespace(noauto_cheap_percentile=5.0, target_lookahead_days=30,
             targets_or=lambda default: (default,), auto_plan_enabled=auto, auto_plan_target_soc=100,
             auto_plan_min_gap=3, targets_as_minimum=minimum,
             buffer_factor=1.0, slot_minutes=60, max_cycles_warning=3,
@@ -157,7 +157,7 @@ def test_percentile():
 def test_cheap_threshold_holt_einmal_pro_tag():
     from tibber_charge.tibber import history
     st = State()
-    totals = [i / 1000 for i in range(720)]
+    totals = [((NOW - (720 - i) * H).isoformat(), i / 1000) for i in range(720)]
     with patch.object(history, "fetch_price_history", return_value=totals) as fetch:
         assert history.cheap_threshold(st, "k", NOW, 5) == pytest.approx(0.035)
         assert history.cheap_threshold(st, "k", NOW + 23 * H, 5) == pytest.approx(0.035)
@@ -181,7 +181,7 @@ def test_cheap_threshold_fehler_nutzt_cache_und_wartet():
 def test_cheap_threshold_zu_wenig_historie():
     from tibber_charge.tibber import history
     st = State()
-    with patch.object(history, "fetch_price_history", return_value=[0.2] * 24):
+    with patch.object(history, "fetch_price_history", return_value=[(NOW.isoformat(), 0.2)] * 24):
         assert history.cheap_threshold(st, "k", NOW, 5) is None
 
 
@@ -193,3 +193,13 @@ def test_config_noauto_cheap_percentile(tmp_path):
     assert load_config(str(tmp_path)).charging.noauto_cheap_percentile == 5.0
     (tmp_path / "config.json").write_text(json.dumps({**base, "CHARGING": {"noauto_cheap_percentile": 0}}))
     assert load_config(str(tmp_path)).charging.noauto_cheap_percentile == 0.0
+
+
+def test_alter_cache_ohne_zeitstempel_wird_neu_geholt():
+    from tibber_charge.tibber import history
+    st = State()
+    st.price_history = {"fetched_at": NOW.isoformat(), "totals": [0.2] * 720}
+    with patch.object(history, "fetch_price_history",
+                      return_value=[(NOW.isoformat(), 0.3)]) as fetch:
+        assert history.recent_prices(st, "k", NOW) == [(NOW, 0.3)]
+        assert fetch.call_count == 1

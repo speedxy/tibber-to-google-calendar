@@ -102,6 +102,10 @@ class ChargingConfig:
     # Gemeldeter SoC ab diesem Wert gilt als 100 %. Tibber meldet ein volles Auto
     # meist mit 99 %, ein Plan auf 100 % bliebe sonst ewig offen.
     full_soc_threshold: int = 99
+    # So weit voraus werden #charge-Ziele (und #nocharge/#noauto/#auto) gelesen.
+    # Ziele hinter dem Preisfenster plant der Planer mit Schätzpreisen aus dem
+    # Preisverlauf (prices/estimate.py).
+    target_lookahead_days: int = 30
 
     def targets_or(self, default_calendar_id: str) -> tuple[str, ...]:
         return self.target_calendar_ids or (default_calendar_id,)
@@ -290,6 +294,9 @@ def load_config(base_dir: str) -> Config:
             ))),
             full_soc_threshold=max(1, min(100, int(
                 charging_raw.get("full_soc_threshold", ChargingConfig.full_soc_threshold)
+            ))),
+            target_lookahead_days=max(1, min(90, int(
+                charging_raw.get("target_lookahead_days", ChargingConfig.target_lookahead_days)
             ))),
         )
     except (TypeError, ValueError) as e:

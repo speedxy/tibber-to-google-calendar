@@ -37,6 +37,7 @@ from tibber_charge.prices.mapping import (
     log_mapping,
     resolve_mapping,
 )
+from tibber_charge.prices.estimate import REPLAY_DAYS, estimate_prices
 from tibber_charge.prices.merger import unified_prices
 from tibber_charge.prices.types import UnifiedPrice
 from tibber_charge.routing import distance_km, prune_cache
@@ -44,12 +45,11 @@ from tibber_charge.vehicle.base import VehicleStatus
 from tibber_charge.vehicle.cache import fetch_status_with_cache
 from tibber_charge.state import CalendarEventsCache, load_state, save_state, state_lock
 from tibber_charge.tibber.cache import fetch_with_cache
-from tibber_charge.tibber.history import cheap_threshold
+from tibber_charge.tibber.history import cheap_threshold, recent_prices
 from tibber_charge.tibber.grouping import group_price_periods
 
 
 # Fenster, in dem wir nach #charge-Targets im Kalender suchen.
-CHARGE_TARGET_LOOKAHEAD = timedelta(days=7)
 
 
 # Standard-Level für Cron-Läufe (keine Mails). Kann per CLI überschrieben werden.
@@ -95,9 +95,10 @@ def _plan_charge_targets(
     auto_periods: list[tuple[datetime, datetime]] = []    # #auto
     noauto_periods: list[tuple[datetime, datetime]] = []  # #noauto
     seen_ids: set[str] = set()
+    lookahead = timedelta(days=config.charging.target_lookahead_days)
     for calendar_id in config.charging.targets_or(config.google_calendar_id):
         for t in load_charge_targets(
-            calendar_id, creds, time_min=now, time_max=now + CHARGE_TARGET_LOOKAHEAD,
+            calendar_id, creds, time_min=now, time_max=now + lookahead,
         ):
             # Derselbe Termin kann über Einladungen in mehreren Kalendern stehen.
             if t.source_event_id not in seen_ids:
@@ -105,7 +106,7 @@ def _plan_charge_targets(
                 targets.append(t)
         # Sperrzonen: Doppelte (gleicher Termin in zwei Kalendern) schaden nicht.
         for b in load_blocked_periods(
-            calendar_id, creds, time_min=now, time_max=now + CHARGE_TARGET_LOOKAHEAD,
+            calendar_id, creds, time_min=now, time_max=now + lookahead,
         ):
             blocked.append((b.start, b.end))
             logging.info(
@@ -113,7 +114,7 @@ def _plan_charge_targets(
                 f"{to_local(b.end).strftime('%d.%m. %H:%M')}: {b.summary!r}"
             )
         on, off = load_auto_periods(
-            calendar_id, creds, time_min=now, time_max=now + CHARGE_TARGET_LOOKAHEAD,
+            calendar_id, creds, time_min=now, time_max=now + lookahead,
         )
         for periods, sink, label in ((on, auto_periods, "#auto"), (off, noauto_periods, "#noauto")):
             for b in periods:
@@ -127,7 +128,7 @@ def _plan_charge_targets(
     targets.sort(key=lambda t: t.deadline)
     targets_by_id = {t.source_event_id: t for t in targets}
     if not targets:
-        logging.info("ℹ️ Keine #charge-Ladeziele im 7-Tage-Fenster.")
+        logging.info(f"ℹ️ Keine #charge-Ladeziele in den nächsten {lookahead.days} Tagen.")
     else:
         logging.info(f"🔋 {len(targets)} Ladeziel(e) gefunden:")
     for t in targets:
@@ -149,6 +150,9 @@ def _plan_charge_targets(
     # weiter (leer) geplant, Ziele hinter dem Fenster deckt der Auto-Plan ab.
     window_end = _price_window_end(merged_prices)
     soc = vehicle_status.soc if vehicle_status is not None else None
+    merged_prices, window_end = _extend_with_estimates(
+        config, state, targets, merged_prices, window_end, soc, now,
+    )
     # #noauto/#auto-Termine: Zeiträume, in denen die Auto-Planung nicht auffüllen
     # darf. Ohne auto_plan_enabled ist alles außerhalb von #auto-Terminen gesperrt.
     auto_enabled = config.charging.auto_plan_enabled
@@ -276,6 +280,34 @@ def _plan_charge_targets(
                 plans.append(_minimum_plan(m, plan, config.charging.buffer_factor))
 
     return plans, targets_by_id
+
+
+def _extend_with_estimates(
+    config, state, targets: list, prices: list[UnifiedPrice],
+    window_end: datetime | None, soc: int | None, now: datetime,
+) -> tuple[list[UnifiedPrice], datetime | None]:
+    """Offene Ladeziele hinter dem Preisfenster: Schätzpreise aus dem Verlauf anhängen.
+
+    Damit plant der Planer bis zur Deadline und lädt jetzt nur, wenn die Stunde
+    günstiger ist als das, was bis dahin zu erwarten ist (siehe prices/estimate.py).
+    """
+    if window_end is None or soc is None:
+        return prices, window_end
+    far = [t for t in targets if t.deadline > window_end and t.target_soc > soc]
+    if not far:
+        return prices, window_end
+    end = max(t.deadline for t in far)
+    estimates = estimate_prices(recent_prices(state, config.tibber_api_key, now), window_end, end)
+    if not estimates:
+        logging.info("ℹ️ Ladeziel hinter dem Preisfenster, aber kein Preisverlauf für eine Schätzung.")
+        return prices, window_end
+    cheapest = min(p.raw_total for p in estimates)
+    logging.info(
+        f"📈 Preise {to_local(window_end).strftime('%d.%m. %H:%M')}–"
+        f"{to_local(end).strftime('%d.%m. %H:%M')} geschätzt aus den letzten {REPLAY_DAYS} Tagen "
+        f"(günstigste Stunde {cheapest * 100:.1f} ct + Aufschlag)."
+    )
+    return prices + estimates, max(end, _price_window_end(prices + estimates))
 
 
 def _expensive_parts(

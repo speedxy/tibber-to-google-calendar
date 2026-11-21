@@ -21,3 +21,5 @@ def _keine_sperrzonen(monkeypatch):
     die nur load_charge_targets patchen, sollen keinen echten API-Call auslösen."""
     monkeypatch.setattr("tibber_charge.main.load_blocked_periods", lambda *a, **kw: [])
     monkeypatch.setattr("tibber_charge.main.load_auto_periods", lambda *a, **kw: ([], []))
+    # Preisverlauf für Schätzpreise hinter dem Preisfenster: kein Tibber-Call.
+    monkeypatch.setattr("tibber_charge.main.recent_prices", lambda *a, **kw: [])

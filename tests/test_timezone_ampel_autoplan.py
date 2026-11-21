@@ -113,9 +113,9 @@ def _prices(hours: int) -> list[UnifiedPrice]:
 
 def _config(auto: bool = True, minimum: bool = False):
     return SimpleNamespace(
-        google_calendar_id="cal",
+        google_calendar_id="cal", tibber_api_key="key",
         charging=SimpleNamespace(
-            targets_or=lambda default: (default,), auto_plan_enabled=auto, auto_plan_target_soc=100, auto_plan_min_gap=3, targets_as_minimum=minimum,
+            target_lookahead_days=30, targets_or=lambda default: (default,), auto_plan_enabled=auto, auto_plan_target_soc=100, auto_plan_min_gap=3, targets_as_minimum=minimum,
             buffer_factor=1.0, slot_minutes=60, max_cycles_warning=3,
         ),
         vehicle=SimpleNamespace(battery_capacity_kwh=60.0),
