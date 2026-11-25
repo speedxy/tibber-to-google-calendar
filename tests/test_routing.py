@@ -76,7 +76,7 @@ def test_prune_entfernt_alte_eintraege():
     assert list(cache) == ["neu"]
 
 
-@patch("tibber_charge.gcal.charge_targets.build")
+@patch("tibber_charge.gcal.events.build")
 def test_termin_ohne_ziel_mit_ort(build_mock):
     service = MagicMock()
     build_mock.return_value = service

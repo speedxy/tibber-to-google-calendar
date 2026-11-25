@@ -24,9 +24,13 @@ from datetime import date, datetime, time
 
 from dateutil import parser as date_parser
 from google.oauth2.service_account import Credentials
-from googleapiclient.discovery import build
 
-from tibber_charge.gcal.events import CALENDAR_ERRORS, NUM_RETRIES, CalendarUnavailable
+from tibber_charge.gcal.events import (
+    CALENDAR_ERRORS,
+    NUM_RETRIES,
+    CalendarUnavailable,
+    calendar_service,
+)
 from tibber_charge.localtime import local_tz
 
 
@@ -111,7 +115,7 @@ def _search_events(
     access_role: str | None = None
     page_token: str | None = None
     try:
-        service = build("calendar", "v3", credentials=creds)
+        service = calendar_service(creds)
         while True:
             kwargs = {
                 "calendarId": calendar_id,

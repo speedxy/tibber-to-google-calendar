@@ -32,6 +32,28 @@ class CalendarUnavailable(Exception):
     gelöscht wurden."""
 
 
+# (creds, service) des laufenden Prozesses.
+_service_cache: tuple | None = None
+
+
+def calendar_service(creds: Credentials):
+    """Calendar-Client, einmal pro Lauf gebaut und wiederverwendet.
+
+    Vorher baute jeder einzelne API-Aufruf einen neuen Client samt neuer
+    TLS-Verbindung (bei Preiswechsel 20 bis 40 pro Lauf).
+    """
+    global _service_cache
+    if _service_cache is None or _service_cache[0] is not creds:
+        _service_cache = (creds, build("calendar", "v3", credentials=creds))
+    return _service_cache[1]
+
+
+def reset_service_cache() -> None:
+    """Für Tests: Jeder Test bringt seinen eigenen Client-Mock mit."""
+    global _service_cache
+    _service_cache = None
+
+
 def _status(error: Exception) -> int | None:
     """HTTP-Status eines HttpError, sonst None (Netzfehler)."""
     return getattr(getattr(error, "resp", None), "status", None)
@@ -63,7 +85,7 @@ def create_event(
     end_time = to_local(end_time)
     tz_name = timezone_name()
     try:
-        service = build("calendar", "v3", credentials=creds)
+        service = calendar_service(creds)
         overrides = [
             {"method": "popup", "minutes": minutes}
             for minutes in (reminders_minutes or [])
@@ -135,7 +157,7 @@ def delete_events_matching(
     dass alle nachfolgenden Duplikate stehen blieben.
     """
     try:
-        service = build("calendar", "v3", credentials=creds)
+        service = calendar_service(creds)
         items = _list_all_events(service, calendar_id, start_time, end_time)
     except CALENDAR_ERRORS as error:
         logging.error(f"❌ Fehler beim Listen für Delete-by-Hashtag: {error}")
@@ -174,7 +196,7 @@ def list_events_matching(
     Paginiert intern, damit auch >250 Events sauber abgefragt werden.
     """
     try:
-        service = build("calendar", "v3", credentials=creds)
+        service = calendar_service(creds)
         items = _list_all_events(service, calendar_id, start_time, end_time)
     except CALENDAR_ERRORS as error:
         logging.error(f"❌ Fehler beim Listen von Events: {error}")
@@ -197,7 +219,7 @@ def delete_event_by_id(
     gelten als Erfolg — der Endzustand ist erreicht.
     """
     try:
-        service = build("calendar", "v3", credentials=creds)
+        service = calendar_service(creds)
         service.events().delete(calendarId=calendar_id, eventId=event_id).execute(num_retries=NUM_RETRIES)
         logging.info(f"🗑️ Gelöscht: {event_id}")
         return True
@@ -228,7 +250,7 @@ def update_event(
     if description is not None:
         body["description"] = description
     try:
-        service = build("calendar", "v3", credentials=creds)
+        service = calendar_service(creds)
         service.events().patch(calendarId=calendar_id, eventId=event_id, body=body).execute(num_retries=NUM_RETRIES)
         logging.info(f"✏️ Event angepasst: {event_id} (Ende {to_local(end_time).strftime('%d.%m. %H:%M')})")
         return True
@@ -248,7 +270,7 @@ def update_event_description(
     Liefert True bei Erfolg.
     """
     try:
-        service = build("calendar", "v3", credentials=creds)
+        service = calendar_service(creds)
         service.events().patch(
             calendarId=calendar_id,
             eventId=event_id,

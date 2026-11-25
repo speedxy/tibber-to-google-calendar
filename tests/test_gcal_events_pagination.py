@@ -145,3 +145,19 @@ def test_delete_event_by_id_410_zaehlt_als_erfolg(build_mock):
         HttpError(resp, b"deleted")
     )
     assert delete_event_by_id("cal", None, "x") is True
+
+
+@patch("tibber_charge.gcal.events.build")
+def test_client_wird_pro_lauf_nur_einmal_gebaut(build_mock):
+    from tibber_charge.gcal.events import delete_event_by_id
+
+    creds = object()
+    build_mock.return_value.events.return_value.list.return_value.execute.return_value = {"items": []}
+    list_events_matching("cal", creds, _now(), _now() + timedelta(days=1), "#Tibber")
+    delete_event_by_id("cal", creds, "e1")
+    delete_event_by_id("cal", creds, "e2")
+    assert build_mock.call_count == 1
+
+    # Andere Zugangsdaten → neuer Client.
+    delete_event_by_id("cal", object(), "e3")
+    assert build_mock.call_count == 2

@@ -28,7 +28,7 @@ def test_prozent_und_km_nimmt_prozent():
     assert any("soc_und_km" in w for w in warnings)
 
 
-@patch("tibber_charge.gcal.charge_targets.build")
+@patch("tibber_charge.gcal.events.build")
 def test_km_ziel_wird_geladen(build_mock):
     service = MagicMock()
     build_mock.return_value = service

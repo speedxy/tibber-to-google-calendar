@@ -23,3 +23,13 @@ def _keine_sperrzonen(monkeypatch):
     monkeypatch.setattr("tibber_charge.main.load_auto_periods", lambda *a, **kw: ([], []))
     # Preisverlauf für Schätzpreise hinter dem Preisfenster: kein Tibber-Call.
     monkeypatch.setattr("tibber_charge.main.recent_prices", lambda *a, **kw: [])
+
+
+@pytest.fixture(autouse=True)
+def _frischer_kalender_client():
+    """gcal.events hält den Calendar-Client pro Prozess; Tests patchen `build`
+    jeweils mit einem eigenen Mock."""
+    from tibber_charge.gcal.events import reset_service_cache
+    reset_service_cache()
+    yield
+    reset_service_cache()

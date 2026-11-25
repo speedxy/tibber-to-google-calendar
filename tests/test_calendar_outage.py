@@ -49,7 +49,7 @@ def _plan(target_id: str = "evt1") -> ChargePlan:
     httplib2.ServerNotFoundError("Unable to find the server at www.googleapis.com"),
     TimeoutError("timed out"),
 ])
-@patch("tibber_charge.gcal.charge_targets.build")
+@patch("tibber_charge.gcal.events.build")
 def test_lesefehler_ist_keine_leere_liste(build_mock, error):
     build_mock.return_value.events.return_value.list.return_value.execute.side_effect = error
     with pytest.raises(CalendarUnavailable):
@@ -58,7 +58,7 @@ def test_lesefehler_ist_keine_leere_liste(build_mock, error):
         load_blocked_periods("cal", None, NOW, NOW + timedelta(days=7))
 
 
-@patch("tibber_charge.gcal.charge_targets.build")
+@patch("tibber_charge.gcal.events.build")
 def test_ladeziele_folgen_pagetoken(build_mock):
     execute = build_mock.return_value.events.return_value.list.return_value.execute
     execute.side_effect = [

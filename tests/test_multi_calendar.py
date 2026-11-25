@@ -48,7 +48,7 @@ def test_ohne_zielkalender_nur_hauptkalender(tmp_path):
     assert cfg.charging.targets_or(cfg.google_calendar_id) == ("plan@cal",)
 
 
-@patch("tibber_charge.gcal.charge_targets.build")
+@patch("tibber_charge.gcal.events.build")
 def test_ladeziel_kennt_kalender_und_schreibrecht(build_mock):
     service = MagicMock()
     build_mock.return_value = service

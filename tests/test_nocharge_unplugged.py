@@ -68,7 +68,7 @@ def test_nocharge_ist_kein_ladeziel():
     assert parse_title("Urlaub #nocharge 80%")[0] is None
 
 
-@patch("tibber_charge.gcal.charge_targets.build")
+@patch("tibber_charge.gcal.events.build")
 def test_load_blocked_periods_mit_ganztaegigem_termin(build_mock):
     set_timezone("Europe/Berlin")
     service = MagicMock()
