@@ -1,4 +1,4 @@
 requests
 google-auth
 google-api-python-client
-python-dateutil
+python-dateutil<3

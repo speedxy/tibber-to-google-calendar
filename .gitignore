@@ -3,6 +3,10 @@ your-client-secret.json
 token.json
 config.json
 service_account.json
+# Sicherungskopien (z.B. config.json.bak-2026-10-19) enthalten dieselben Zugangsdaten
+*.bak
+*.bak-*
+*.bak.*
 
 # Lokaler State (Cache, Backoff, Plan)
 state.json

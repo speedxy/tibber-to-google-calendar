@@ -213,12 +213,14 @@ def save_state(base_dir: str, state: State) -> None:
     """Atomarer Write: erst in tmp-Datei, dann os.replace auf das Ziel.
 
     fsync stellt sicher, dass die Daten vor dem Rename auf der Platte sind.
+    Modus 600: Die Datei enthält Kalender-IDs, Fahrzeugstatus und Termin-Orte.
     """
     path = _state_path(base_dir)
     tmp_path = f"{path}.tmp.{os.getpid()}"
 
     try:
-        with open(tmp_path, "w", encoding="utf-8") as f:
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(asdict(state), f, indent=2, ensure_ascii=False)
             f.flush()
             os.fsync(f.fileno())
