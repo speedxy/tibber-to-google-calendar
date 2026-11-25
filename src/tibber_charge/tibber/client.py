@@ -8,6 +8,10 @@ from dateutil import parser
 
 TIBBER_API_URL = "https://api.tibber.com/v1-beta/gql"
 
+# Ohne Timeout hielte eine hängende Verbindung den Lock unbegrenzt: Alle
+# Folgeläufe beendeten sich sofort, der Heartbeat bliebe aus.
+TIMEOUT_SECONDS = 20
+
 _PRICE_QUERY = """
 {
     viewer {
@@ -36,7 +40,10 @@ def fetch_tibber_prices(api_key: str) -> list[dict]:
     """Holt die Strompreise von Tibber"""
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     logging.info("📡 Sende Anfrage an Tibber API...")
-    response = requests.post(TIBBER_API_URL, headers=headers, json={"query": _PRICE_QUERY})
+    response = requests.post(
+        TIBBER_API_URL, headers=headers, json={"query": _PRICE_QUERY},
+        timeout=TIMEOUT_SECONDS,
+    )
     response.raise_for_status()
 
     data = response.json()

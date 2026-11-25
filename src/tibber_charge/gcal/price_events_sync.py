@@ -164,6 +164,17 @@ _TIBBER_DELETE_WINDOW_FWD = timedelta(days=4)
 _FORECAST_DELETE_WINDOW_BACK = timedelta(days=1)
 
 
+def _incomplete(tag: str, created: int, expected: int) -> CalendarEventsCache:
+    """Nicht alle Termine ließen sich anlegen (Netzfehler, Quota): ohne Hash
+    zurückgeben, damit der nächste Lauf per Hashtag-Delete aufräumt und neu
+    anlegt. Mit gespeichertem Hash blieben die Lücken bis zum nächsten
+    Preiswechsel stehen."""
+    logging.warning(
+        f"⚠️ Nur {created} von {expected} {tag}-Terminen angelegt — nächster Lauf versucht es erneut."
+    )
+    return CalendarEventsCache()
+
+
 def sync_tibber_events(
     calendar_id: str,
     creds: Credentials,
@@ -200,6 +211,7 @@ def sync_tibber_events(
     # Neue Events erstellen
     categorized = group_price_periods(tibber_dicts)
     new_ids: list[str] = []
+    expected = 0
     for level, periods in categorized.items():
         for start_time, end_time in periods:
             period_prices = [
@@ -208,6 +220,7 @@ def sync_tibber_events(
                 if start_time <= date_parser.isoparse(p["startsAt"]) < end_time
             ]
             title, description = build_tibber_event(level, period_prices)
+            expected += 1
             reminders_minutes = [30, 0] if level == "NEGATIVE" else None
             event_id = create_event(
                 start_time=start_time,
@@ -222,6 +235,8 @@ def sync_tibber_events(
             if event_id:
                 new_ids.append(event_id)
 
+    if len(new_ids) < expected:
+        return _incomplete("#Tibber", len(new_ids), expected)
     logging.info(f"⚡ {len(new_ids)} #Tibber-Events synchronisiert.")
     return CalendarEventsCache(events_hash=new_hash, event_ids=new_ids)
 
@@ -294,6 +309,7 @@ def sync_forecast_events(
     leveled_dicts = [p.to_dict() for p in leveled]
     periods = group_price_periods(leveled_dicts)
     new_ids: list[str] = []
+    expected = 0
     for level, level_periods in periods.items():
         for start_time, end_time in level_periods:
             period_unified = [
@@ -301,6 +317,7 @@ def sync_forecast_events(
                 if start_time <= date_parser.isoparse(p.startsAt) < end_time
             ]
             title, description = build_forecast_event(level, period_unified, provider_name, generated_at)
+            expected += 1
             event_id = create_event(
                 start_time=start_time,
                 end_time=end_time,
@@ -314,5 +331,7 @@ def sync_forecast_events(
             if event_id:
                 new_ids.append(event_id)
 
+    if len(new_ids) < expected:
+        return _incomplete("#Vorhersage", len(new_ids), expected)
     logging.info(f"🔮 {len(new_ids)} #Vorhersage-Events synchronisiert.")
     return CalendarEventsCache(events_hash=new_hash, event_ids=new_ids)

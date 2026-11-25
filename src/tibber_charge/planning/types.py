@@ -37,6 +37,23 @@ class ChargeBlock:
             ],
         }
 
+    @classmethod
+    def from_dict(cls, data: dict) -> "ChargeBlock":
+        """Gegenstück zu to_dict (Plan aus state.json). Wirft bei kaputten Daten."""
+        return cls(
+            start=datetime.fromisoformat(data["start"]),
+            end=datetime.fromisoformat(data["end"]),
+            expected_kwh=float(data["expected_kwh"]),
+            expected_cost_eur=float(data["expected_cost_eur"]),
+            price_eur_per_kwh=float(data["price_eur_per_kwh"]),
+            source=data["source"],
+            confidence=float(data["confidence"]),
+            hourly_prices=tuple(
+                (datetime.fromisoformat(h["start"]), float(h["total"]), h["source"])
+                for h in data.get("hourly_prices") or []
+            ),
+        )
+
 
 @dataclass(frozen=True)
 class ChargePlan:
@@ -78,3 +95,21 @@ class ChargePlan:
             "warnings": list(self.warnings),
             "target_km": self.target_km,
         }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "ChargePlan":
+        """Gegenstück zu to_dict (Plan aus state.json). Wirft bei kaputten Daten."""
+        return cls(
+            target_event_id=data["target_event_id"],
+            target_soc=int(data["target_soc"]),
+            deadline=datetime.fromisoformat(data["deadline"]),
+            current_soc=int(data["current_soc"]),
+            capacity_kwh=float(data["capacity_kwh"]),
+            net_kw=float(data["net_kw"]),
+            kwh_needed=float(data["kwh_needed"]),
+            blocks=tuple(ChargeBlock.from_dict(b) for b in data.get("blocks") or []),
+            feasible=bool(data["feasible"]),
+            plan_hash=data["plan_hash"],
+            warnings=tuple(data.get("warnings") or ()),
+            target_km=data.get("target_km"),
+        )

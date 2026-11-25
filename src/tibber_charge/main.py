@@ -22,6 +22,7 @@ from tibber_charge.gcal.charging_sync import (
     discard_charging_events_for_targets,
     sync_charge_plans,
 )
+from tibber_charge.gcal.events import CalendarUnavailable
 from tibber_charge.gcal.price_events_sync import sync_forecast_events, sync_tibber_events
 from tibber_charge.hardware.homeassistant import HomeAssistantClient
 from tibber_charge.planning.linear import LinearStrategy
@@ -547,20 +548,44 @@ def _run_locked(base_dir: str, config) -> None:
     tibber_only_dicts = [p.to_dict() for p in merged if p.source == "tibber"]
     forecast_only = [p for p in merged if p.source != "tibber"]
 
+    # Neu geplant wird nur mit Preisen und lesbarem Kalender. Sonst gilt der
+    # zuletzt gespeicherte Plan weiter: Wallbox-Schaltung und Heartbeat dürfen
+    # nicht an der Erreichbarkeit von Tibber oder Google hängen.
+    creds = None
+    plans: list[ChargePlan] | None = None
+    targets_by_id: dict = {}
     if not tibber_only_dicts and not forecast_only:
         logging.warning("⚠️ Keine Preise verfügbar — Kalender-Sync übersprungen.")
+    else:
+        creds = authenticate(os.path.join(base_dir, "service_account.json"))
+        if creds is None:
+            logging.error("❌ Google Calendar Authentifizierung fehlgeschlagen — Kalender-Sync übersprungen.")
+    if creds is not None:
+        _reset_caches_on_calendar_change(state, config.google_calendar_id, config.prices_calendar_id)
+        try:
+            plans, targets_by_id = _plan_charge_targets(
+                config, creds, state, vehicle_status, merged, now,
+            )
+        except CalendarUnavailable as error:
+            logging.warning(
+                f"⚠️ Kalender nicht lesbar ({error}) — keine Neuplanung, "
+                "der zuletzt gespeicherte Ladeplan gilt weiter."
+            )
+    replanned = plans is not None
+    if plans is None:
+        plans = _stored_plans(state)
+
+    # Phase 7: Hardware-Steuerung über Home Assistant. Vor dem Kalender-Sync,
+    # damit ein Kalender-Fehler die Schaltung nicht verzögert oder verhindert.
+    _drive_charging(config, state, plans, now)
+    _remind_unplugged(config, state, plans, vehicle_status, now)
+
+    save_state(base_dir, state)
+
+    if not replanned:
         return
 
-    service_account_file = os.path.join(base_dir, "service_account.json")
-    creds = authenticate(service_account_file)
-    if creds is None:
-        logging.error("❌ Google Calendar Authentifizierung fehlgeschlagen. Abbruch.")
-        return
-
-    _reset_caches_on_calendar_change(state, config.google_calendar_id, config.prices_calendar_id)
-
-    # Pläne berechnen → mit Calendar synchronisieren (Hash-Diffing).
-    plans, targets_by_id = _plan_charge_targets(config, creds, state, vehicle_status, merged, now)
+    # Pläne mit Calendar synchronisieren (Hash-Diffing).
     if plans:
         state.plans.by_target = sync_charge_plans(
             calendar_id=config.google_calendar_id,
@@ -579,12 +604,6 @@ def _run_locked(base_dir: str, config) -> None:
             config.google_calendar_id, creds, state.plans, now,
             slot_minutes=config.charging.slot_minutes,
         )
-
-    # Phase 7: Hardware-Steuerung über Home Assistant
-    _drive_charging(config, state, plans, now)
-    _remind_unplugged(config, state, plans, vehicle_status, now)
-
-    save_state(base_dir, state)
 
     # --- Tibber-Domäne (#Tibber) mit Hash-Diffing ---
     if tibber_only_dicts:
@@ -626,6 +645,24 @@ def _run_locked(base_dir: str, config) -> None:
     save_state(base_dir, state)
 
     logging.info("Skript abgeschlossen.")
+
+
+def _stored_plans(state) -> list[ChargePlan]:
+    """Ladepläne des letzten erfolgreichen Laufs aus `state.plans` (plan_snapshot).
+
+    Für Läufe ohne Neuplanung. Die Blöcke tragen feste Zeiten, ein alter Plan
+    läuft also von selbst aus. Unlesbare Einträge werden übersprungen.
+    """
+    plans: list[ChargePlan] = []
+    for target_id, entry in state.plans.by_target.items():
+        snapshot = (entry or {}).get("plan_snapshot")
+        if not snapshot:
+            continue
+        try:
+            plans.append(ChargePlan.from_dict(snapshot))
+        except (KeyError, TypeError, ValueError) as e:
+            logging.warning(f"⚠️ Gespeicherter Plan für {target_id[:12]}... unlesbar ({e}).")
+    return plans
 
 
 def _map_forecast_to_tibber(

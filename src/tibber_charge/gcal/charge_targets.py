@@ -25,8 +25,8 @@ from datetime import date, datetime, time
 from dateutil import parser as date_parser
 from google.oauth2.service_account import Credentials
 from googleapiclient.discovery import build
-from googleapiclient.errors import HttpError
 
+from tibber_charge.gcal.events import CALENDAR_ERRORS, NUM_RETRIES, CalendarUnavailable
 from tibber_charge.localtime import local_tz
 
 
@@ -93,6 +93,47 @@ def parse_km(summary: str) -> int | None:
     return int(match.group(1))
 
 
+def _search_events(
+    calendar_id: str,
+    creds: Credentials,
+    time_min: datetime,
+    time_max: datetime,
+    query: str,
+) -> tuple[list[dict], str | None]:
+    """Volltextsuche im Kalender, alle Seiten. Liefert (Termine, accessRole).
+
+    Wirft CalendarUnavailable, wenn der Kalender nicht lesbar ist. Eine leere
+    Liste hieße "keine Termine": Ein einzelner 503 ließ so für einen Lauf alle
+    Ladeziele und #noauto-Termine verschwinden, die #charging-Termine wurden
+    gelöscht und die Auto-Planung sprang ein.
+    """
+    items: list[dict] = []
+    access_role: str | None = None
+    page_token: str | None = None
+    try:
+        service = build("calendar", "v3", credentials=creds)
+        while True:
+            kwargs = {
+                "calendarId": calendar_id,
+                "timeMin": time_min.isoformat(),
+                "timeMax": time_max.isoformat(),
+                "singleEvents": True,
+                "orderBy": "startTime",
+                "q": query,
+            }
+            if page_token:
+                kwargs["pageToken"] = page_token
+            response = service.events().list(**kwargs).execute(num_retries=NUM_RETRIES)
+            items.extend(response.get("items", []))
+            access_role = access_role or response.get("accessRole")
+            page_token = response.get("nextPageToken")
+            if not page_token:
+                break
+    except CALENDAR_ERRORS as error:
+        raise CalendarUnavailable(f"{query}-Termine nicht lesbar: {error}") from error
+    return items, access_role
+
+
 def load_charge_targets(
     calendar_id: str,
     creds: Credentials,
@@ -103,26 +144,15 @@ def load_charge_targets(
 
     All-Day-Events werden mit Warnung übersprungen (keine konkrete Deadline).
     Eigene #charging-Output-Events werden gar nicht erst gematcht.
+    Wirft CalendarUnavailable, wenn der Kalender nicht lesbar ist.
     """
     targets: list[ChargeTarget] = []
-    try:
-        service = build("calendar", "v3", credentials=creds)
-        response = service.events().list(
-            calendarId=calendar_id,
-            timeMin=time_min.isoformat(),
-            timeMax=time_max.isoformat(),
-            singleEvents=True,
-            orderBy="startTime",
-            q="#charge",
-        ).execute()
-    except HttpError as error:
-        logging.error(f"❌ Fehler beim Lesen der Kalender-Events: {error}")
-        return targets
+    events, access_role = _search_events(calendar_id, creds, time_min, time_max, "#charge")
 
     # accessRole der Antwort: reader/freeBusyReader → Ladeplan nicht in die Beschreibung schreiben.
-    writable = response.get("accessRole") in ("writer", "owner")
+    writable = access_role in ("writer", "owner")
 
-    for event in response.get("items", []):
+    for event in events:
         summary = event.get("summary", "")
         event_id = event.get("id", "")
 
@@ -220,23 +250,12 @@ def load_tagged_periods(
     tag: str,
 ) -> list[BlockedPeriod]:
     """Liest Termine mit `#<tag>` (exaktes Hashtag-Wort, auch ganztägige).
-    Laufende Termine zählen mit, die Google-API filtert `timeMin` gegen das Terminende."""
-    try:
-        service = build("calendar", "v3", credentials=creds)
-        response = service.events().list(
-            calendarId=calendar_id,
-            timeMin=time_min.isoformat(),
-            timeMax=time_max.isoformat(),
-            singleEvents=True,
-            orderBy="startTime",
-            q=f"#{tag}",
-        ).execute()
-    except HttpError as error:
-        logging.error(f"❌ Fehler beim Lesen der #{tag}-Termine: {error}")
-        return []
+    Laufende Termine zählen mit, die Google-API filtert `timeMin` gegen das Terminende.
+    Wirft CalendarUnavailable, wenn der Kalender nicht lesbar ist."""
+    events, _ = _search_events(calendar_id, creds, time_min, time_max, f"#{tag}")
 
     periods: list[BlockedPeriod] = []
-    for event in response.get("items", []):
+    for event in events:
         summary = event.get("summary", "")
         if not any(h.lower() == tag for h in _HASHTAG_RE.findall(summary)):
             continue

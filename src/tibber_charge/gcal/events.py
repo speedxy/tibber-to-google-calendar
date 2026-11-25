@@ -3,6 +3,8 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 
+import httplib2
+from google.auth.exceptions import GoogleAuthError
 from google.oauth2.service_account import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
@@ -12,6 +14,27 @@ from tibber_charge.localtime import timezone_name, to_local
 
 # HTTP-Status für "Termin gibt es nicht mehr": 404 nie da gewesen, 410 schon gelöscht.
 _GONE = (404, 410)
+
+# Alles, was ein Kalender-Aufruf werfen kann: HTTP-Fehler von Google, aber auch
+# DNS-/Verbindungsfehler (httplib2, OSError) und ein gescheiterter Token-Abruf
+# (google.auth). Früher wurde nur HttpError gefangen, ein Netzausfall brach den
+# Lauf mit Traceback ab, noch vor Wallbox-Schaltung und Heartbeat.
+CALENDAR_ERRORS = (HttpError, httplib2.HttpLib2Error, GoogleAuthError, OSError)
+
+# Wiederholungen bei 5xx/429/Verbindungsfehler (googleapiclient, mit Backoff).
+# Nicht für insert: Ein Timeout nach erfolgreichem Anlegen ergäbe ein Duplikat.
+NUM_RETRIES = 2
+
+
+class CalendarUnavailable(Exception):
+    """Der Kalender ließ sich nicht lesen. Bewusst kein "keine Termine":
+    Der Aufrufer darf daraus nicht schließen, dass Ladeziele oder Sperrzonen
+    gelöscht wurden."""
+
+
+def _status(error: Exception) -> int | None:
+    """HTTP-Status eines HttpError, sonst None (Netzfehler)."""
+    return getattr(getattr(error, "resp", None), "status", None)
 
 
 def create_event(
@@ -61,7 +84,7 @@ def create_event(
         logging.info(f"✅ Erstellt: {summary} ({start_str} - {end_str})")
         return result.get("id")
 
-    except HttpError as error:
+    except CALENDAR_ERRORS as error:
         logging.error(f"❌ Fehler beim Erstellen von Events: {error}")
         return None
 
@@ -89,7 +112,7 @@ def _list_all_events(
         }
         if page_token:
             request_kwargs["pageToken"] = page_token
-        response = service.events().list(**request_kwargs).execute()
+        response = service.events().list(**request_kwargs).execute(num_retries=NUM_RETRIES)
         items.extend(response.get("items", []))
         page_token = response.get("nextPageToken")
         if not page_token:
@@ -114,7 +137,7 @@ def delete_events_matching(
     try:
         service = build("calendar", "v3", credentials=creds)
         items = _list_all_events(service, calendar_id, start_time, end_time)
-    except HttpError as error:
+    except CALENDAR_ERRORS as error:
         logging.error(f"❌ Fehler beim Listen für Delete-by-Hashtag: {error}")
         return 0
 
@@ -126,12 +149,12 @@ def delete_events_matching(
         if not eid:
             continue
         try:
-            service.events().delete(calendarId=calendar_id, eventId=eid).execute()
+            service.events().delete(calendarId=calendar_id, eventId=eid).execute(num_retries=NUM_RETRIES)
             logging.info(f"🗑️ Gelöscht: {event.get('summary', eid)}")
             deleted += 1
-        except HttpError as error:
-            if getattr(error, "resp", None) is not None and error.resp.status in _GONE:
-                logging.info(f"ℹ️ Event {eid} bereits weg ({error.resp.status}).")
+        except CALENDAR_ERRORS as error:
+            if _status(error) in _GONE:
+                logging.info(f"ℹ️ Event {eid} bereits weg ({_status(error)}).")
                 deleted += 1
             else:
                 logging.error(f"❌ Delete fehlgeschlagen für {eid}: {error}")
@@ -153,7 +176,7 @@ def list_events_matching(
     try:
         service = build("calendar", "v3", credentials=creds)
         items = _list_all_events(service, calendar_id, start_time, end_time)
-    except HttpError as error:
+    except CALENDAR_ERRORS as error:
         logging.error(f"❌ Fehler beim Listen von Events: {error}")
         return []
     return [
@@ -175,12 +198,12 @@ def delete_event_by_id(
     """
     try:
         service = build("calendar", "v3", credentials=creds)
-        service.events().delete(calendarId=calendar_id, eventId=event_id).execute()
+        service.events().delete(calendarId=calendar_id, eventId=event_id).execute(num_retries=NUM_RETRIES)
         logging.info(f"🗑️ Gelöscht: {event_id}")
         return True
-    except HttpError as error:
-        if error.resp.status in _GONE:
-            logging.info(f"ℹ️ Event {event_id} existiert nicht mehr ({error.resp.status}) — überspringe.")
+    except CALENDAR_ERRORS as error:
+        if _status(error) in _GONE:
+            logging.info(f"ℹ️ Event {event_id} existiert nicht mehr ({_status(error)}) — überspringe.")
             return True
         logging.error(f"❌ Fehler beim Löschen Event {event_id}: {error}")
         return False
@@ -206,10 +229,10 @@ def update_event(
         body["description"] = description
     try:
         service = build("calendar", "v3", credentials=creds)
-        service.events().patch(calendarId=calendar_id, eventId=event_id, body=body).execute()
+        service.events().patch(calendarId=calendar_id, eventId=event_id, body=body).execute(num_retries=NUM_RETRIES)
         logging.info(f"✏️ Event angepasst: {event_id} (Ende {to_local(end_time).strftime('%d.%m. %H:%M')})")
         return True
-    except HttpError as error:
+    except CALENDAR_ERRORS as error:
         logging.error(f"❌ Fehler beim Patchen Event {event_id}: {error}")
         return False
 
@@ -230,9 +253,9 @@ def update_event_description(
             calendarId=calendar_id,
             eventId=event_id,
             body={"description": description},
-        ).execute()
+        ).execute(num_retries=NUM_RETRIES)
         logging.info(f"✏️ Description aktualisiert: {event_id}")
         return True
-    except HttpError as error:
+    except CALENDAR_ERRORS as error:
         logging.error(f"❌ Fehler beim Patchen Event {event_id}: {error}")
         return False
