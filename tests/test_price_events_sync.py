@@ -73,13 +73,12 @@ def test_hash_forecast_aendert_sich_bei_preis_diff():
 def test_sync_tibber_unveraenderter_hash_macht_keine_mutationen(delete_mock, create_mock):
     """Bei unverändertem Hash: null API-Calls (kein Delete, kein Create, keine Liste)."""
     prices = [_tibber(h, 0.20, "NORMAL") for h in range(5)]
-    cache = CalendarEventsCache(events_hash=hash_tibber_prices(prices), event_ids=["a", "b"])
+    cache = CalendarEventsCache(events_hash=hash_tibber_prices(prices))
 
     new_cache = sync_tibber_events("cal", None, cache, prices, _now())
 
     assert create_mock.call_count == 0
     assert delete_mock.call_count == 0
-    assert new_cache.event_ids == ["a", "b"]
     assert new_cache.events_hash == cache.events_hash
 
 
@@ -91,7 +90,7 @@ def test_sync_tibber_hash_diff_loescht_per_hashtag_und_erstellt_neue(delete_mock
         _tibber(2, 0.30, "EXPENSIVE"), _tibber(3, 0.30, "EXPENSIVE"),
         _tibber(4, 0.10, "CHEAP"),
     ]
-    cache = CalendarEventsCache(events_hash="old_hash", event_ids=["old1", "old2"])
+    cache = CalendarEventsCache(events_hash="old_hash")
     new_cache = sync_tibber_events("cal", None, cache, prices, _now())
 
     # Genau 1 delete-by-hashtag (statt mehrerer per-ID-Deletes)
@@ -104,13 +103,13 @@ def test_sync_tibber_hash_diff_loescht_per_hashtag_und_erstellt_neue(delete_mock
     # Mindestens ein Create
     assert create_mock.call_count >= 1
     assert new_cache.events_hash != "old_hash"
-    assert len(new_cache.event_ids) >= 1
+    assert new_cache.events_hash is not None
 
 
 @patch("tibber_charge.gcal.price_events_sync.create_event")
 @patch("tibber_charge.gcal.price_events_sync.delete_events_matching")
 def test_sync_tibber_leere_eingabe_kein_call(delete_mock, create_mock):
-    cache = CalendarEventsCache(events_hash="h", event_ids=["a"])
+    cache = CalendarEventsCache(events_hash="h")
     new_cache = sync_tibber_events("cal", None, cache, [], _now())
     assert delete_mock.call_count == 0
     assert create_mock.call_count == 0
@@ -124,7 +123,7 @@ def test_sync_tibber_leere_eingabe_kein_call(delete_mock, create_mock):
 def test_sync_forecast_unveraenderter_hash_macht_keine_mutationen(delete_mock, create_mock):
     raw = [_forecast(h, 0.22) for h in range(5)]
     leveled = apply_dynamic_levels(raw)
-    cache = CalendarEventsCache(events_hash=hash_forecast_prices(leveled), event_ids=["v1"])
+    cache = CalendarEventsCache(events_hash=hash_forecast_prices(leveled))
 
     new_cache = sync_forecast_events(
         "cal", None, cache, raw,
@@ -133,7 +132,7 @@ def test_sync_forecast_unveraenderter_hash_macht_keine_mutationen(delete_mock, c
 
     assert create_mock.call_count == 0
     assert delete_mock.call_count == 0
-    assert new_cache.event_ids == ["v1"]
+    assert new_cache is cache
 
 
 @patch("tibber_charge.gcal.price_events_sync.create_event")
@@ -141,7 +140,7 @@ def test_sync_forecast_unveraenderter_hash_macht_keine_mutationen(delete_mock, c
 def test_sync_forecast_hash_diff_loescht_per_hashtag_und_erstellt_neue(delete_mock, create_mock):
     create_mock.side_effect = lambda *a, **kw: f"new_{create_mock.call_count}"
     raw = [_forecast(h, 0.10 + h * 0.05) for h in range(5)]
-    cache = CalendarEventsCache(events_hash="old", event_ids=["old_v1"])
+    cache = CalendarEventsCache(events_hash="old")
     new_cache = sync_forecast_events(
         "cal", None, cache, raw,
         provider_name="open_meteo", generated_at=None, horizon_days=7, now=_now(),
@@ -176,7 +175,7 @@ def test_sync_forecast_leere_eingabe_aber_alter_cache_raeumt_auf(delete_mock, cr
     Tibber den gesamten Horizont abdeckt oder der Forecast-Provider länger
     ausfällt.
     """
-    cache = CalendarEventsCache(events_hash="h", event_ids=["v"])
+    cache = CalendarEventsCache(events_hash="h")
     new_cache = sync_forecast_events(
         "cal", None, cache, [],
         provider_name="open_meteo", generated_at=None, horizon_days=7, now=_now(),
@@ -187,7 +186,6 @@ def test_sync_forecast_leere_eingabe_aber_alter_cache_raeumt_auf(delete_mock, cr
     assert create_mock.call_count == 0
     # Cache wurde zurückgesetzt
     assert new_cache.events_hash is None
-    assert new_cache.event_ids == []
     # delete fand 2 Events → noch nicht bestätigt leer
     assert new_cache.confirmed_empty is False
 

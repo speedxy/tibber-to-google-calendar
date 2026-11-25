@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 
 import requests
 
+from tibber_charge.localtime import to_local
 from tibber_charge.prices.forecast.corrently import gsi_to_total
 from tibber_charge.prices.forecast.penalty import forecast_confidence, forecast_penalty
 from tibber_charge.prices.types import UnifiedPrice
@@ -97,7 +98,7 @@ class OpenMeteoForecastProvider:
                 f"wind={len(winds)}, solar={len(solars)}"
             )
 
-        local_tz = now.astimezone().tzinfo
+        local_tz = to_local(now).tzinfo  # TIMEZONE aus der Config, nicht Server-TZ
         prices: list[UnifiedPrice] = []
         skipped = 0
         for i, t_iso in enumerate(times):

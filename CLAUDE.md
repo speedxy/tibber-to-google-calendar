@@ -27,7 +27,7 @@ pytest tests/                          # runs the full suite
 pytest tests/test_merger.py -v         # single file
 ```
 
-`tests/conftest.py` injects `src/` into `sys.path`, so no `pip install -e .` needed. Currently 374 tests covering multi-calendar charge targets, merger, EpexPredictor provider + fallback, self-learning price mapping, UnifiedPrice, GSI mapping, penalty curve, both Corrently and Open-Meteo providers (with `responses` HTTP mock), forecast cache lifecycle, dynamic levels, calibration logging (record/match/trim + meta-features), manual + Tessie + Tibber vehicle providers, vehicle cache lifecycle, LinearStrategy planning (incl. 15-min sub-slot expansion + partial allocation), charging sync, Tibber + Vorhersage hash-diff sync (incl. orphan-cleanup auch im Steady-State), gcal events pagination, Tibber day-rollover (yesterday-Cache), Home Assistant client (incl. get_state), `_drive_charging` logic, wallbox plug sensor override, config parsing and the Tibber Data API client (PKCE, token refresh, 401 retry).
+`tests/conftest.py` injects `src/` into `sys.path`, so no `pip install -e .` needed. Currently 376 tests covering multi-calendar charge targets, merger, EpexPredictor provider + fallback, self-learning price mapping, UnifiedPrice, GSI mapping, penalty curve, both Corrently and Open-Meteo providers (with `responses` HTTP mock), forecast cache lifecycle, dynamic levels, calibration logging (record/match/trim + meta-features), manual + Tessie + Tibber vehicle providers, vehicle cache lifecycle, LinearStrategy planning (incl. 15-min sub-slot expansion + partial allocation), charging sync, Tibber + Vorhersage hash-diff sync (incl. orphan-cleanup auch im Steady-State), gcal events pagination, Tibber day-rollover (yesterday-Cache), Home Assistant client (incl. get_state), `_drive_charging` logic, wallbox plug sensor override, config parsing and the Tibber Data API client (PKCE, token refresh, 401 retry).
 
 ## Repo layout
 
@@ -72,12 +72,13 @@ src/tibber_charge/
   routing.py                    # distance_km() — Termin-Ort → Straßen-km (Nominatim + OSRM, gecacht in state.routing)
   hardware/                     # externe Steuerung
     homeassistant.py            # HomeAssistantClient (set_input_boolean, write_input_datetime)
-scripts/
-  calibration_report.py         # Adhoc-Tool: MAE + Bias der Forecast-Heuristik aus state.json
   planning/                     # Ladeplanung
-    types.py                    # ChargeBlock + ChargePlan + plan_hash
+    types.py                    # ChargeBlock + ChargePlan (to_dict/from_dict) + plan_hash
     base.py                     # ChargingStrategy Protocol
     linear.py                   # LinearStrategy (V1 — linear, Block-Merging, Zyklen-Warnung)
+scripts/
+  calibration_report.py         # Adhoc-Tool: MAE + Bias der Forecast-Heuristik aus state.json
+  tibber_data_auth.py           # Einrichtung der Tibber Data API (OAuth/PKCE)
 tests/                          # pytest, src/ über conftest.py auf sys.path
 ```
 
@@ -109,17 +110,17 @@ Single-purpose script, no framework, no web server, no persistence — each invo
 4. Saves the state back to disk (even if Tibber failed — the backoff/error fields belong in state).
 5. If the cache is empty (first run + Tibber down), the calendar sync is skipped — the script does **not** wipe the calendar when it has nothing to put back.
 6. Groups consecutive hourly prices into contiguous periods via `group_price_periods`. Levels: `NEGATIVE` (any hour with `total < 0`, overrides Tibber's own level), `VERY_CHEAP`, `CHEAP`, `EXPENSIVE`, `VERY_EXPENSIVE`. `NORMAL` hours act as period terminators and produce no events (gelbe Normal-Termine wurden 2026-10-19 probiert und wieder entfernt: Kalender zu voll). A negative-price hour is *only* in `NEGATIVE`, never also in `CHEAP`/`VERY_CHEAP` — this is deliberate; don't "fix" it.
-7. Deletes all existing events in the Tibber data's time range whose summary contains `#Tibber`, then inserts fresh events. The `#Tibber` tag in the event summary is the idempotency key — do not change it without also updating the delete filter in `delete_events_matching` (`src/tibber_charge/gcal/events.py`). Note: every run still does delete+recreate — Hash-based diffing comes in Phase 6.
+7. Only when the price hash changed (see "Tibber + Vorhersage events sync"): deletes all existing events in the window whose summary contains `#Tibber`, then inserts fresh events. The `#Tibber` tag in the event summary is the idempotency key — do not change it without also updating the delete filter in `delete_events_matching` (`src/tibber_charge/gcal/events.py`).
 8. **Ampel**: Titel + Kalenderfarbe kommen aus `TRAFFIC_LIGHT` in `gcal/price_events_sync.py`: 🟢 Negativ/Sehr günstig (colorId 10), 🟢 Günstig (2), 🔴 Teuer (6), 🔴 Sehr teuer (11). Beispiel `🟢 Günstig: 12.3-15.4ct #Tibber`. Prices are stored in cents (`total * 100`). Bei Änderungen an Titel/Beschreibung/Farbe `EVENT_FORMAT_VERSION` erhöhen, sonst bleiben alte Termine wegen Hash-Gleichheit stehen. `#charging`-Termine haben colorId 9.
 9. **Reminders**: only `NEGATIVE` events get popup reminders (30 min before + at start). All other events are created with `useDefault: False` and no overrides — this is intentional to keep the calendar quiet despite filling it with events. Pass `reminders_minutes=[...]` to `create_event` to opt in per call.
 
 `gcal/auth.py` authenticates via a Service Account JSON (`service_account.json`), scope `calendar.events`. The service account email must be shared on the target calendar with "Make changes to events" permission — failures here surface as 403s from the Google API, not auth errors.
 
-**Zeitzone**: `create_event` rechnet Start/Ende über `tibber_charge/localtime.py` in die konfigurierte Zeitzone um (`TIMEZONE` in `config.json`, Standard `Europe/Berlin`) und setzt sie als `timeZone`. Vorher stand dort `'UTC'`, die Termine erschienen in GMT. `main.run` ruft `set_timezone()`, `now` ist `now_local()`; Beschreibungen und Logs formatieren Zeiten mit `to_local()`, damit Prognose-/Ladezeiten nicht in Server-TZ erscheinen.
+**Zeitzone**: Auch der Prognose-Refresh (06/14 Uhr, `forecast/cache._next_refresh_after`) und das Stundenraster der Prognose-Provider nutzen seit 2026-11-25 `to_local` statt der Server-Zeitzone. `create_event` rechnet Start/Ende über `tibber_charge/localtime.py` in die konfigurierte Zeitzone um (`TIMEZONE` in `config.json`, Standard `Europe/Berlin`) und setzt sie als `timeZone`. Vorher stand dort `'UTC'`, die Termine erschienen in GMT. `main.run` ruft `set_timezone()`, `now` ist `now_local()`; Beschreibungen und Logs formatieren Zeiten mit `to_local()`, damit Prognose-/Ladezeiten nicht in Server-TZ erscheinen.
 
 ## Forecast layer
 
-For planning beyond Tibber's ~48h day-ahead horizon, the system pulls a renewable-energy proxy forecast from Corrently's GSI API and maps it to estimated €/kWh prices.
+For planning beyond Tibber's ~48h day-ahead horizon, the system pulls an exchange-price forecast (EpexPredictor, fallback: Open-Meteo weather proxy) and maps it to estimated Tibber end prices (€/kWh).
 
 - **Provider (default, seit 2026-10-19)**: `EpexPredictorForecastProvider` (`prices/forecast/epex_predictor.py`) ruft `https://epexpredictor.batzill.com/prices_short?region=DE&surcharge=0&taxPercent=0&unit=EUR_PER_KWH&hours=168` ab. Antwort: parallele Arrays `s` (Epoch-Sekunden, 15-min-Raster) und `t` (€/kWh netto Börsenpreis). Für schon auktionierte Stunden echte Börsenpreise, danach LightGBM-Prognose (Backtest DE: MAE ~1,7-1,9 ct netto für 1-3 Tage). Wird zu Stundenmitteln aggregiert. `raw_total` = Börsenpreis, NICHT Endpreis; ohne gelernte Umrechnung verwirft `main._map_forecast_to_tibber` diese Prognose. Öffentliche Instanz ohne Garantie ("fair use"), Self-Hosting via Docker möglich (`FORECAST.epex_predictor_url`, ENTSO-E-Key empfohlen).
 - **Rückfall**: `FORECAST.fallback_provider` (Default `open_meteo`). `prices/forecast/cache._fetch_with_fallback` versucht bei Fehler des Haupt-Providers einmal den Rückfall; erst wenn auch der scheitert, greifen Backoff + Cache.
@@ -130,7 +131,7 @@ For planning beyond Tibber's ~48h day-ahead horizon, the system pulls a renewabl
 - **Merger** (`prices/merger.py`): `unified_prices(tibber, forecast, now, horizon=7d)` produces a sorted hourly vector. Tibber wins on every overlap hour. Past Tibber hours are kept (calendar visualizes them); past forecast hours are dropped. Gaps are logged but not synthesized.
 - **Selbstlernende Umrechnung** (`prices/mapping.py`, ersetzt die kurzlebige Median-Niveau-Verschiebung im Merger): `main._map_forecast_to_tibber` fittet bei jedem Lauf `tibber.total = a + b × forecast.raw_total` per kleinster Quadrate über alle Stunden mit beiden Werten (Tibber yesterday/today/tomorrow), ab `MIN_OVERLAP` = 12. Gemessen 2026-10-19 mit EpexPredictor: a = 20,0 ct, b = 1,19 (= Fixkosten + MwSt, exakt). Für die Wetter-Heuristik ergibt sich b ≈ 0,2 (sie erklärt nur einen kleinen Teil der Schwankung) — gewollt, das dämpft ihre Ausschläge. b außerhalb [0, 3] oder keine Streuung → nur Niveau (b = 1, a = Median-Abstand). Der Fit wird in `state.forecast.price_mapping` gespeichert und wiederverwendet, wenn zu wenige Vergleichsstunden da sind (z.B. mittags vor Tibbers Day-Ahead), aber nur für dieselbe Quelle. `apply_mapping` erhält den Risikoaufschlag (`total - raw_total`). Der Forecast-Cache speichert Rohwerte; umgerechnet wird bei jedem Lauf neu.
 - **State**: `ForecastCache` in `state.py` is additive — schema version stays at 1, old `state.json` files without a `forecast` block load cleanly with defaults. `forecasts` stores serialized `UnifiedPrice.to_dict()` with `raw_total` for later calibration (PR 4).
-- **Config**: optional `FORECAST` block in `config.json` (see `config.example.json`). Missing block → defaults (Open-Meteo, Lübeck 53.87/10.69, 7 d horizon, 10 s timeout). To switch to Corrently set `"provider": "corrently"` + `"zip_code"` + `"api_token"`.
+- **Config**: optional `FORECAST` block in `config.json` (see `config.example.json`). Missing block → defaults (EpexPredictor with Open-Meteo fallback, Lübeck 53.87/10.69, 7 d horizon, 10 s timeout). To switch to Corrently set `"provider": "corrently"` + `"zip_code"` + `"api_token"`.
 
 ### Calibration logging
 
@@ -210,11 +211,11 @@ Phase 6 turns `ChargePlan`s into calendar artifacts:
 
 ## Tibber + Vorhersage events sync (Hash-Diffing + Hashtag-Delete)
 
-`#Tibber` und `#Vorhersage` haben jeweils einen `state.tibber_events` bzw. `state.forecast_events` `CalendarEventsCache` mit `events_hash` + `event_ids`. Bei jedem Lauf:
+`#Tibber` und `#Vorhersage` haben jeweils einen `state.tibber_events` bzw. `state.forecast_events` `CalendarEventsCache` mit `events_hash` (das nie gelesene Feld `event_ids` entfiel 2026-11-25; `load_state` ignoriert es in alten Dateien). Bei jedem Lauf:
 
 1. Hash über die aktuellen Tibber-Dicts (`startsAt | total | level`) bzw. Forecast-UnifiedPrices (nach `apply_dynamic_levels`).
 2. Wenn `cache.events_hash == new_hash` → **0 Calendar-API-Calls.**
-3. Sonst: `delete_events_matching(now-1d, now+3d, "#Tibber")` bzw. `delete_events_matching(now, now+horizon, "#Vorhersage")` — löscht ALLE Events mit dem Hashtag im Fenster. Danach frisch anlegen, neue IDs + neuen Hash speichern.
+3. Sonst: `delete_events_matching(now-1d, now+3d, "#Tibber")` bzw. `delete_events_matching(now, now+horizon, "#Vorhersage")` — löscht ALLE Events mit dem Hashtag im Fenster. Danach frisch anlegen, neuen Hash speichern.
 
 **Warum Hashtag-Delete statt per-ID-Delete** (Refactor 2026-05-29): Per-ID-Delete + separates `cleanup_untracked_events` brachte Duplikate nicht zuverlässig weg — Failed-Delete in einem Zyklus + Hash-Wechsel im nächsten Zyklus → die Orphans blieben hängen (besonders wenn ihr `end_time < now`, dann findet `list_events_matching` mit `timeMin=now` sie nicht). `delete_events_matching` mit weitem Fenster räumt alles auf, was den Hashtag hat — gleichzeitig Sync und Garbage-Collection. Kosten: 1 List-Call + N-Deletes pro Hash-Wechsel (statt nur N per-ID-Deletes), aber Hash-Wechsel passiert nur ~2-3×/Tag.
 

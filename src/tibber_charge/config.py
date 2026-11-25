@@ -201,7 +201,7 @@ def load_config(base_dir: str) -> Config:
     """Lädt die Konfiguration aus `config.json` im angegebenen Verzeichnis.
 
     Der `FORECAST`-Block ist optional. Fehlt er, greifen Defaults
-    (Corrently-Provider, PLZ 23552, 7-Tage-Horizont, Timeout 10s).
+    (EpexPredictor mit Rückfall Open-Meteo, 7-Tage-Horizont, Timeout 10s).
     """
     config_file = os.path.join(base_dir, "config.json")
     if not os.path.exists(config_file):

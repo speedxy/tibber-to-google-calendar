@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 
 import requests
 
+from tibber_charge.localtime import to_local
 from tibber_charge.prices.forecast.penalty import forecast_confidence, forecast_penalty
 from tibber_charge.prices.types import UnifiedPrice
 
@@ -98,7 +99,7 @@ class CorrentlyForecastProvider:
                     )
             raise RuntimeError(f"Corrently lieferte keine Forecast-Einträge.{hint}")
 
-        local_tz = now.astimezone().tzinfo
+        local_tz = to_local(now).tzinfo  # TIMEZONE aus der Config, nicht Server-TZ
         prices: list[UnifiedPrice] = []
         skipped = 0
         for entry in entries:

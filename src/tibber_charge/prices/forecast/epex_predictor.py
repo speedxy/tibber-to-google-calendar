@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 
 import requests
 
+from tibber_charge.localtime import to_local
 from tibber_charge.prices.forecast.penalty import forecast_confidence, forecast_penalty
 from tibber_charge.prices.types import UnifiedPrice
 
@@ -68,7 +69,7 @@ class EpexPredictorForecastProvider:
             raise RuntimeError(f"EpexPredictor-Antwort inkonsistent: s={len(starts)}, t={len(values)}")
 
         # 15-Minuten-Werte zu Stundenmitteln zusammenfassen (Tibber und Planer arbeiten stündlich).
-        local_tz = now.astimezone().tzinfo
+        local_tz = to_local(now).tzinfo  # TIMEZONE aus der Config, nicht Server-TZ
         by_hour: dict[datetime, list[float]] = {}
         for epoch, value in zip(starts, values):
             if value is None:

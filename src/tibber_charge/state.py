@@ -46,7 +46,7 @@ class ForecastCache:
     last_error: str | None = None
     next_retry_after: str | None = None
     backoff_seconds: int = 0
-    # FIFO-Puffer für späteres Backtesting der Heuristik (max 200 Einträge)
+    # FIFO-Puffer für das Backtesting der Prognose (Obergrenze: calibration.py)
     calibration_samples: list[dict] = field(default_factory=list)
     # Zuletzt gelernte Umrechnung Prognose → Tibber-Preis (PriceMapping.to_dict()).
     price_mapping: dict | None = None
@@ -80,7 +80,7 @@ class HardwareState:
 
 @dataclass
 class CalendarEventsCache:
-    """Hash + Event-IDs für eine Calendar-Event-Klasse (z.B. #Tibber, #Vorhersage).
+    """Hash für eine Calendar-Event-Klasse (z.B. #Tibber, #Vorhersage).
 
     Bei unverändertem Hash überspringt der Sync den kompletten Delete+Create-Zyklus
     und macht null Calendar-API-Calls.
@@ -90,7 +90,6 @@ class CalendarEventsCache:
     erneut einen unnötigen List-Call absetzt.
     """
     events_hash: str | None = None
-    event_ids: list[str] = field(default_factory=list)
     confirmed_empty: bool = False
 
 
@@ -113,7 +112,7 @@ class State:
     price_calendar_id: str | None = None
     # Entfernungen zu Termin-Orten (routing.distance_km): Schlüssel → {km|lat/lon, at, error}.
     routing: dict = field(default_factory=dict)
-    # Tibber-Preishistorie (tibber/history.py): {fetched_at, totals, failed_at}.
+    # Tibber-Preishistorie (tibber/history.py): {fetched_at, prices, failed_at}.
     price_history: dict = field(default_factory=dict)
 
 
@@ -184,14 +183,18 @@ def load_state(base_dir: str) -> State:
         logging.warning(f"⚠️ HardwareState-Felder ungültig ({e}). Verwende leeren Hardware-State.")
         hardware = HardwareState()
 
-    tibber_events_raw = data.get("tibber_events", {}) or {}
+    # event_ids: bis 2026-11-25 mitgespeichert, aber nie gelesen (gelöscht wird
+    # per Hashtag). Alte state.json enthält das Feld noch.
+    tibber_events_raw = dict(data.get("tibber_events", {}) or {})
+    tibber_events_raw.pop("event_ids", None)
     try:
         tibber_events = CalendarEventsCache(**tibber_events_raw)
     except TypeError as e:
         logging.warning(f"⚠️ CalendarEventsCache (tibber_events) ungültig ({e}).")
         tibber_events = CalendarEventsCache()
 
-    forecast_events_raw = data.get("forecast_events", {}) or {}
+    forecast_events_raw = dict(data.get("forecast_events", {}) or {})
+    forecast_events_raw.pop("event_ids", None)
     try:
         forecast_events = CalendarEventsCache(**forecast_events_raw)
     except TypeError as e:

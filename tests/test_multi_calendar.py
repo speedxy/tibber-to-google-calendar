@@ -88,8 +88,8 @@ def test_plan_beschreibung_nur_bei_schreibzugriff(create_mock, update_mock, _lis
 def test_kalenderwechsel_setzt_caches_zurueck():
     state = State()
     state.calendar_id = "alt@cal"
-    state.tibber_events = CalendarEventsCache(events_hash="h", event_ids=["a"])
-    state.forecast_events = CalendarEventsCache(events_hash="f", event_ids=["b"])
+    state.tibber_events = CalendarEventsCache(events_hash="h")
+    state.forecast_events = CalendarEventsCache(events_hash="f")
     state.plans.by_target = {"t": {"plan_hash": "x", "child_event_ids": ["c"]}}
 
     _reset_caches_on_calendar_change(state, "neu@cal")
@@ -103,7 +103,7 @@ def test_kalenderwechsel_setzt_caches_zurueck():
 def test_gleicher_kalender_behaelt_caches():
     state = State()
     state.calendar_id = "cal"
-    state.tibber_events = CalendarEventsCache(events_hash="h", event_ids=["a"])
+    state.tibber_events = CalendarEventsCache(events_hash="h")
     _reset_caches_on_calendar_change(state, "cal")
     assert state.tibber_events.events_hash == "h"
 
@@ -111,7 +111,7 @@ def test_gleicher_kalender_behaelt_caches():
 def test_erster_lauf_ohne_gespeicherten_kalender_behaelt_caches():
     """Bestehende state.json ohne calendar_id: nicht alles neu anlegen."""
     state = State()
-    state.tibber_events = CalendarEventsCache(events_hash="h", event_ids=["a"])
+    state.tibber_events = CalendarEventsCache(events_hash="h")
     _reset_caches_on_calendar_change(state, "cal")
     assert state.tibber_events.events_hash == "h"
     assert state.calendar_id == "cal"
@@ -138,8 +138,8 @@ def test_preis_kalender_wechsel_behaelt_plaene():
     Neuer Preis-Kalender → nur Preis-Caches zurücksetzen."""
     state = State()
     state.calendar_id = "laden@cal"
-    state.tibber_events = CalendarEventsCache(events_hash="h", event_ids=["a"])
-    state.forecast_events = CalendarEventsCache(events_hash="f", event_ids=["b"])
+    state.tibber_events = CalendarEventsCache(events_hash="h")
+    state.forecast_events = CalendarEventsCache(events_hash="f")
     state.plans.by_target = {"t": {"plan_hash": "x", "child_event_ids": ["c"]}}
 
     _reset_caches_on_calendar_change(state, "laden@cal", "info@cal")
@@ -154,7 +154,7 @@ def test_lade_kalender_wechsel_behaelt_preis_caches():
     state = State()
     state.calendar_id = "alt@cal"
     state.price_calendar_id = "info@cal"
-    state.tibber_events = CalendarEventsCache(events_hash="h", event_ids=["a"])
+    state.tibber_events = CalendarEventsCache(events_hash="h")
     state.plans.by_target = {"t": {"plan_hash": "x", "child_event_ids": ["c"]}}
 
     _reset_caches_on_calendar_change(state, "neu@cal", "info@cal")

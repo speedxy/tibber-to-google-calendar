@@ -238,7 +238,7 @@ def sync_tibber_events(
     if len(new_ids) < expected:
         return _incomplete("#Tibber", len(new_ids), expected)
     logging.info(f"⚡ {len(new_ids)} #Tibber-Events synchronisiert.")
-    return CalendarEventsCache(events_hash=new_hash, event_ids=new_ids)
+    return CalendarEventsCache(events_hash=new_hash)
 
 
 # -------- Sync: #Vorhersage --------
@@ -334,4 +334,4 @@ def sync_forecast_events(
     if len(new_ids) < expected:
         return _incomplete("#Vorhersage", len(new_ids), expected)
     logging.info(f"🔮 {len(new_ids)} #Vorhersage-Events synchronisiert.")
-    return CalendarEventsCache(events_hash=new_hash, event_ids=new_ids)
+    return CalendarEventsCache(events_hash=new_hash)

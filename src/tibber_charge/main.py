@@ -47,10 +47,6 @@ from tibber_charge.vehicle.cache import fetch_status_with_cache
 from tibber_charge.state import CalendarEventsCache, load_state, save_state, state_lock
 from tibber_charge.tibber.cache import fetch_with_cache
 from tibber_charge.tibber.history import cheap_threshold, recent_prices
-from tibber_charge.tibber.grouping import group_price_periods
-
-
-# Fenster, in dem wir nach #charge-Targets im Kalender suchen.
 
 
 # Standard-Level für Cron-Läufe (keine Mails). Kann per CLI überschrieben werden.

@@ -166,3 +166,21 @@ def test_state_roundtrip_mit_forecast():
         assert s2.forecast.provider == "corrently"
         assert len(s2.forecast.forecasts) == 1
         assert s2.forecast.backoff_seconds == 1800
+
+
+def test_refresh_stunden_gelten_in_der_konfigurierten_zeitzone(monkeypatch):
+    """06/14 Uhr sind TIMEZONE-Zeit, auch wenn der Server in UTC läuft."""
+    import time
+    from datetime import datetime, timezone
+
+    from tibber_charge.prices.forecast.cache import _next_refresh_after
+
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    try:
+        # 04:30 UTC = 05:30 in Berlin (Winter) → nächster Refresh 06:00 Berlin = 05:00 UTC
+        nxt = _next_refresh_after(datetime(2026, 11, 25, 4, 30, tzinfo=timezone.utc))
+        assert nxt.astimezone(timezone.utc) == datetime(2026, 11, 25, 5, 0, tzinfo=timezone.utc)
+    finally:
+        monkeypatch.undo()
+        time.tzset()

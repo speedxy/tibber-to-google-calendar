@@ -10,6 +10,7 @@ import requests
 from dateutil import parser as date_parser
 
 from tibber_charge.config import Config, ForecastConfig
+from tibber_charge.localtime import to_local
 from tibber_charge.prices.forecast.base import PriceForecastProvider
 from tibber_charge.prices.forecast.corrently import CorrentlyForecastProvider
 from tibber_charge.prices.forecast.epex_predictor import EpexPredictorForecastProvider
@@ -169,10 +170,10 @@ def _apply_backoff(cache: ForecastCache, now: datetime) -> None:
 def _next_refresh_after(ts: datetime) -> datetime:
     """Liefert den nächsten Refresh-Zeitpunkt nach `ts`.
 
-    Refresh-Stunden sind in lokaler Zeit (CET/CEST) zu interpretieren.
-    `ts` wird vor dem Vergleich in die lokale Zone gewandelt.
+    Refresh-Stunden sind in lokaler Zeit (`TIMEZONE`, nicht Server-TZ) zu
+    interpretieren. `ts` wird vor dem Vergleich in die lokale Zone gewandelt.
     """
-    local = ts.astimezone()
+    local = to_local(ts)
     for h in _REFRESH_HOURS:
         candidate = local.replace(hour=h, minute=0, second=0, microsecond=0)
         if candidate > local:
