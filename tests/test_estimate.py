@@ -108,7 +108,7 @@ def _run(history, real_total, soc=80, deadline=NOW + 10 * D):
 
 def test_wartet_auf_guenstigere_geschaetzte_stunden():
     # 12 kWh nötig = 2 Stunden. Verlauf hatte 2 Stunden à 30 ct, jetzt kostet alles 37 ct:
-    # geschätzt 30 + 5 = 35 ct < 37 ct → warten.
+    # geschätzt 30 + 2 = 32 ct < 37 ct → warten.
     plans = _run(_history(cheap_hours={120, 121}), real_total=0.37)
     blocks = plans[AUTO_PLAN_TARGET_ID].blocks
     assert blocks and all(b.source == ESTIMATE_SOURCE for b in blocks)
@@ -117,8 +117,8 @@ def test_wartet_auf_guenstigere_geschaetzte_stunden():
 
 
 def test_laedt_jetzt_wenn_echter_preis_guenstiger_als_schaetzung():
-    # Jetzt 33 ct, Verlauf bestenfalls 30 + 5 = 35 ct → jetzt laden.
-    plans = _run(_history(cheap_hours={120, 121}), real_total=0.33)
+    # Jetzt 31 ct, Verlauf bestenfalls 30 + 2 = 32 ct → jetzt laden.
+    plans = _run(_history(cheap_hours={120, 121}), real_total=0.31)
     blocks = plans[AUTO_PLAN_TARGET_ID].blocks
     assert blocks and all(b.source == "tibber" for b in blocks)
     assert sum(b.expected_kwh for b in blocks) == pytest.approx(12.0)

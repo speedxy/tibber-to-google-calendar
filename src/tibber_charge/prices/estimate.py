@@ -21,8 +21,12 @@ from tibber_charge.prices.types import UnifiedPrice
 
 ESTIMATE_SOURCE = "price_history"
 REPLAY_DAYS = 14
-# Wie der Prognose-Aufschlag am Ende des 7-Tage-Horizonts (forecast_penalty-Cap).
-ESTIMATE_PENALTY = 0.05
+# Bis 2026-11-26 5 ct (wie der forecast_penalty-Cap). Rückvergleich über rund 460
+# simulierte Urlaube 2023-2026 (Börsenpreise → Endpreis, 6 Ladestunden): Mehrpreis
+# gegenüber dem Rückblick-Optimum bei 21 Tagen 2,6 ct/kWh ohne Aufschlag, 3,0 ct
+# mit 2 ct, 3,7 ct mit 5 ct, 5,5 ct mit 10 ct. Ganz ohne Aufschlag wartet der
+# Planer im Herbst zu lange auf Preise, die nicht wiederkommen (Q4: 2,8 statt 2,0 ct).
+ESTIMATE_PENALTY = 0.02
 ESTIMATE_CONFIDENCE = 0.2
 
 _HOUR = timedelta(hours=1)
