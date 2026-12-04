@@ -12,12 +12,15 @@ TIBBER_API_URL = "https://api.tibber.com/v1-beta/gql"
 # Folgeläufe beendeten sich sofort, der Heartbeat bliebe aus.
 TIMEOUT_SECONDS = 20
 
+# Tibber rechnet in Viertelstunden ab; ohne `resolution` liefert die API Stundenmittel.
+PRICE_RESOLUTION = "QUARTER_HOURLY"
+
 _PRICE_QUERY = """
 {
     viewer {
         homes {
             currentSubscription {
-                priceInfo {
+                priceInfo(resolution: %s) {
                     today {
                         total
                         startsAt
@@ -33,11 +36,11 @@ _PRICE_QUERY = """
         }
     }
 }
-"""
+""" % PRICE_RESOLUTION
 
 
 def fetch_tibber_prices(api_key: str) -> list[dict]:
-    """Holt die Strompreise von Tibber"""
+    """Holt die Viertelstundenpreise von Tibber (heute + morgen, je 96 Einträge)."""
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     logging.info("📡 Sende Anfrage an Tibber API...")
     response = requests.post(

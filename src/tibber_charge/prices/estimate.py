@@ -11,6 +11,10 @@ Verfahren: Die letzten `REPLAY_DAYS` Tage werden zyklisch fortgeschrieben
 Wochentag und die Streuung (windige Tage) erhalten, die ein Mittelwert-Profil
 glätten würde. Dazu kommt ein fester Risikoaufschlag, damit echte Preise
 gleicher Höhe vorgehen. Sobald echte Preise vorliegen, ersetzen sie die Schätzung.
+
+Tibbers Preishistorie gibt es nur stündlich (`range` kennt kein QUARTER_HOURLY,
+geprüft 2026-12-04). Die Schätzung liefert trotzdem Viertelstunden, jede mit
+dem Stundenpreis von vor 14 Tagen.
 """
 from __future__ import annotations
 
@@ -30,6 +34,7 @@ ESTIMATE_PENALTY = 0.02
 ESTIMATE_CONFIDENCE = 0.2
 
 _HOUR = timedelta(hours=1)
+_SLOT = timedelta(minutes=15)
 
 
 def _hour_utc(ts: datetime) -> datetime:
@@ -41,7 +46,8 @@ def estimate_prices(
     start: datetime,
     end: datetime,
 ) -> list[UnifiedPrice]:
-    """Stündliche Schätzpreise für [start, end) aus dem Verlauf; Lücken bleiben leer."""
+    """Schätzpreise je Viertelstunde für [start, end) aus dem stündlichen Verlauf;
+    Lücken bleiben leer."""
     if not history or end <= start:
         return []
     by_hour = {_hour_utc(ts): total for ts, total in history}
@@ -49,11 +55,11 @@ def estimate_prices(
     cycle = timedelta(days=REPLAY_DAYS)
     oldest = last - cycle  # nur die letzten REPLAY_DAYS Tage fortschreiben
     t = _hour_utc(start)
-    if t < start:
-        t += _HOUR
+    while t < start:
+        t += _SLOT
     result = []
     while t < end:
-        source = t - cycle
+        source = _hour_utc(t) - cycle
         while source > last:
             source -= cycle
         total = by_hour.get(source) if source > oldest else None
@@ -66,5 +72,5 @@ def estimate_prices(
                 confidence=ESTIMATE_CONFIDENCE,
                 raw_total=total,
             ))
-        t += _HOUR
+        t += _SLOT
     return result

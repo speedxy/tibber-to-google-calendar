@@ -23,6 +23,7 @@ import requests
 
 from tibber_charge.localtime import to_local
 from tibber_charge.prices.forecast.penalty import forecast_confidence, forecast_penalty
+from tibber_charge.prices.slots import slot_floor
 from tibber_charge.prices.types import UnifiedPrice
 
 
@@ -68,31 +69,31 @@ class EpexPredictorForecastProvider:
         if len(starts) != len(values):
             raise RuntimeError(f"EpexPredictor-Antwort inkonsistent: s={len(starts)}, t={len(values)}")
 
-        # 15-Minuten-Werte zu Stundenmitteln zusammenfassen (Tibber und Planer arbeiten stündlich).
+        # 15-Minuten-Werte direkt übernehmen: Tibber rechnet ebenfalls in Viertelstunden ab.
         local_tz = to_local(now).tzinfo  # TIMEZONE aus der Config, nicht Server-TZ
-        by_hour: dict[datetime, list[float]] = {}
+        by_slot: dict[datetime, float] = {}
         for epoch, value in zip(starts, values):
             if value is None:
                 continue
             try:
                 ts = datetime.fromtimestamp(float(epoch), tz=timezone.utc).astimezone(local_tz)
-                by_hour.setdefault(ts.replace(minute=0, second=0, microsecond=0), []).append(float(value))
+                by_slot[slot_floor(ts)] = float(value)
             except (TypeError, ValueError, OverflowError):
                 continue
 
         prices: list[UnifiedPrice] = []
-        for hour in sorted(by_hour):
-            spot = sum(by_hour[hour]) / len(by_hour[hour])
+        for slot in sorted(by_slot):
+            spot = by_slot[slot]
             prices.append(
                 UnifiedPrice(
-                    startsAt=hour.isoformat(),
-                    total=spot + forecast_penalty(hour, now),
+                    startsAt=slot.isoformat(),
+                    total=spot + forecast_penalty(slot, now),
                     level="NORMAL",
                     source=self.name,
-                    confidence=forecast_confidence(hour, now),
+                    confidence=forecast_confidence(slot, now),
                     raw_total=spot,
                     meta={"spot_eur_kwh": round(spot, 5), "region": self.region},
                 )
             )
-        logging.info(f"✅ EpexPredictor-Antwort: {len(prices)} Forecast-Stunden geparst.")
+        logging.info(f"✅ EpexPredictor-Antwort: {len(prices)} Forecast-Viertelstunden geparst.")
         return prices

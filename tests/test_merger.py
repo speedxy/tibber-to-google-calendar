@@ -36,10 +36,12 @@ def test_nur_tibber_input():
         [],
         now,
     )
-    assert len(result) == 1
-    assert result[0].source == "tibber"
-    assert result[0].confidence == 1.0
-    assert result[0].total == 0.21
+    # Ein Stundenwert wird in vier Viertelstunden gleichen Preises zerlegt.
+    assert [p.startsAt for p in result] == [
+        "2026-05-20T15:00:00+00:00", "2026-05-20T15:15:00+00:00",
+        "2026-05-20T15:30:00+00:00", "2026-05-20T15:45:00+00:00",
+    ]
+    assert all(p.source == "tibber" and p.confidence == 1.0 and p.total == 0.21 for p in result)
 
 
 def test_nur_forecast_input():
@@ -49,8 +51,8 @@ def test_nur_forecast_input():
         [_forecast("2026-05-23T10:00:00+00:00", 0.18)],
         now,
     )
-    assert len(result) == 1
-    assert result[0].source == "corrently"
+    assert len(result) == 4
+    assert all(p.source == "corrently" for p in result)
 
 
 def test_tibber_gewinnt_bei_overlap():
@@ -62,9 +64,8 @@ def test_tibber_gewinnt_bei_overlap():
         [_forecast(hour, 0.99)],
         now,
     )
-    assert len(result) == 1
-    assert result[0].source == "tibber"
-    assert result[0].total == 0.21
+    assert len(result) == 4
+    assert all(p.source == "tibber" and p.total == 0.21 for p in result)
 
 
 def test_strikt_aufsteigend_sortiert():
@@ -94,7 +95,7 @@ def test_tibber_vergangenheit_wird_behalten():
         [],
         now,
     )
-    assert len(result) == 2
+    assert len(result) == 8
 
 
 def test_forecast_vergangenheit_wird_verworfen():
@@ -108,7 +109,7 @@ def test_forecast_vergangenheit_wird_verworfen():
         ],
         now,
     )
-    assert len(result) == 1
+    assert len(result) == 4
     assert result[0].startsAt == "2026-05-23T10:00:00+00:00"
 
 
@@ -139,7 +140,7 @@ def test_ungueltiges_tibber_dict_wird_geloggt_und_geskippt(caplog):
             [],
             now,
         )
-    assert len(result) == 1
+    assert len(result) == 4
     assert any("Tibber-Eintrag" in rec.message for rec in caplog.records)
 
 
@@ -154,8 +155,8 @@ def test_luecke_wird_geloggt_aber_nicht_synthetisiert(caplog):
             [],
             now,
         )
-    # Lücke nicht gefüllt — exakt 2 Einträge
-    assert len(result) == 2
+    # Lücke nicht gefüllt — exakt 2 Stunden à 4 Viertelstunden
+    assert len(result) == 8
     assert any("Lücke" in rec.message for rec in caplog.records)
 
 
@@ -174,7 +175,7 @@ def test_forecast_in_tibber_range_wird_verworfen(caplog):
             ],
             now,
         )
-    assert len(result) == 3
+    assert len(result) == 12
     sources = {p.startsAt: p.source for p in result}
     assert sources["2026-05-20T15:00:00+00:00"] == "tibber"
     assert sources["2026-05-23T10:00:00+00:00"] == "corrently"
@@ -197,3 +198,29 @@ def test_to_dict_kompatibel_mit_grouping():
     assert "CHEAP" in periods
     assert "EXPENSIVE" in periods
 
+
+
+def test_viertelstunden_tibber_und_stuendliche_prognose():
+    """Tibber in Viertelstunden, danach stündliche Prognose: lückenloses 15-min-Raster."""
+    now = _utc(2026, 5, 20, 14)
+    tibber = [
+        _tibber(f"2026-05-20T15:{m:02d}:00+00:00", 0.20 + m / 1000) for m in (0, 15, 30, 45)
+    ]
+    forecast = [_forecast("2026-05-20T15:00:00+00:00"), _forecast("2026-05-20T16:00:00+00:00")]
+    result = unified_prices(tibber, forecast, now)
+    starts = [datetime.fromisoformat(p.startsAt) for p in result]
+    assert len(result) == 8
+    assert all(b - a == timedelta(minutes=15) for a, b in zip(starts, starts[1:]))
+    assert [p.source for p in result] == ["tibber"] * 4 + ["corrently"] * 4
+    assert [round(p.total, 3) for p in result[:4]] == [0.2, 0.215, 0.23, 0.245]
+
+
+def test_alter_stunden_cache_neben_viertelstunden():
+    """Nach der Umstellung: gestern stündlich, heute in Viertelstunden."""
+    now = _utc(2026, 5, 20, 14)
+    tibber = [_tibber("2026-05-20T13:00:00+00:00", 0.30)] + [
+        _tibber(f"2026-05-20T14:{m:02d}:00+00:00", 0.20) for m in (0, 15, 30, 45)
+    ]
+    result = unified_prices(tibber, [], now)
+    assert len(result) == 8
+    assert [p.total for p in result] == [0.30] * 4 + [0.20] * 4

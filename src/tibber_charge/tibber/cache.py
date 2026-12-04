@@ -10,7 +10,7 @@ import requests
 from dateutil import parser as date_parser
 
 from tibber_charge.state import State, TibberCache
-from tibber_charge.tibber.client import fetch_tibber_prices
+from tibber_charge.tibber.client import PRICE_RESOLUTION, fetch_tibber_prices
 
 
 _BACKOFF_INITIAL_SECONDS = 15 * 60   # 15 min
@@ -39,6 +39,9 @@ def should_fetch(state: State, now: datetime) -> tuple[bool, str]:
 
     if cache.today_date != today:
         return True, "today_fehlt_oder_veraltet"
+
+    if cache.resolution != PRICE_RESOLUTION and not _resolution_retry_blocked(cache, now):
+        return True, "auflösung_veraltet"
 
     if cache.tomorrow_date == tomorrow:
         return False, "tomorrow_im_cache"
@@ -96,6 +99,16 @@ def fetch_with_cache(state: State, api_key: str, now: datetime) -> list[dict]:
 
     _check_give_up(cache, now)
     return _merge(cache)
+
+
+def _resolution_retry_blocked(cache: TibberCache, now: datetime) -> bool:
+    """Backoff gilt auch für den einmaligen Neuabruf nach der Umstellung auf Viertelstunden."""
+    if not cache.next_retry_after:
+        return False
+    try:
+        return now < date_parser.isoparse(cache.next_retry_after)
+    except (ValueError, TypeError):
+        return False
 
 
 def _apply_backoff(cache: TibberCache, now: datetime) -> None:
@@ -168,6 +181,7 @@ def _store_prices(cache: TibberCache, all_prices: list[dict], now: datetime) -> 
     if today_prices:
         cache.today_date = today_iso
         cache.today_prices = today_prices
+        cache.resolution = PRICE_RESOLUTION
     if tomorrow_prices:
         cache.tomorrow_date = tomorrow_iso
         cache.tomorrow_prices = tomorrow_prices
@@ -177,7 +191,9 @@ def _store_prices(cache: TibberCache, all_prices: list[dict], now: datetime) -> 
 
 def _merge(cache: TibberCache) -> list[dict]:
     """Liefert yesterday + today + tomorrow. Duplikate werden im aufrufenden
-    Code (unified_prices) per Stundenschlüssel dedupliziert.
+    Code (unified_prices) per Viertelstundenschlüssel dedupliziert. Nach der
+    Umstellung kann yesterday noch Stundenwerte enthalten; die zerlegt
+    `prices/slots.expand_to_slots`.
     """
     return (
         list(cache.yesterday_prices or [])

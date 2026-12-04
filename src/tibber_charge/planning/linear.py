@@ -21,12 +21,14 @@ from dateutil import parser as date_parser
 
 from tibber_charge.gcal.charge_targets import ChargeTarget
 from tibber_charge.planning.types import ChargeBlock, ChargePlan
+from tibber_charge.prices.slots import price_durations
 from tibber_charge.prices.types import UnifiedPrice
 
 
 # Siehe _hash: v2 = Zwischen-SoC pro Block im Titel, v3 = lokale Zeitzone + Farbe,
-# v4 = Preise im Titel und Stundenpreise in der Beschreibung.
-PLAN_FORMAT_VERSION = 4
+# v4 = Preise im Titel und Stundenpreise in der Beschreibung,
+# v5 = Viertelstundenpreise, geschätzte Kosten im Titel.
+PLAN_FORMAT_VERSION = 5
 
 
 class LinearStrategy:
@@ -82,10 +84,10 @@ class LinearStrategy:
         slots_needed = math.ceil(kwh_needed / kwh_per_slot)
 
         # 3) Preise auf Sub-Slot-Granularität expandieren.
-        # Tibber/Open-Meteo liefern typischerweise stündlich; mit slot_minutes=15
-        # zerlegen wir jeden Preis-Eintrag in 4 Sub-Slots gleichen Preises. Damit
-        # kann der Allokator Schaltfenster auf 15-min-Ebene zuschneiden statt
-        # ganze Stunden zu blockieren.
+        # Tibber und EpexPredictor liefern Viertelstunden, Open-Meteo/Corrently
+        # Stunden; die zerlegen wir in 4 Sub-Slots gleichen Preises. Damit kann
+        # der Allokator Schaltfenster auf 15-min-Ebene zuschneiden statt ganze
+        # Stunden zu blockieren.
         expanded = self._expand_to_slot_granularity(prices)
 
         # 4) Verfügbare Slots zwischen now (auf den laufenden Slot gerundet) und deadline.
@@ -254,11 +256,8 @@ class LinearStrategy:
         source = next(iter(sources)) if len(sources) == 1 else "mixed"
         # Confidence: min im Run (vorsichtig)
         confidence = min(p.confidence for _, p in run)
-        # Stundenpreise für die Anzeige; Sub-Slots einer Stunde teilen sich den Preis.
-        # Zeitpunkt = erster Sub-Slot der Stunde im Block (Block kann um :30 starten).
-        hourly: dict[str, tuple[datetime, float, str]] = {}
-        for ts, p in run:
-            hourly.setdefault(p.startsAt, (ts, p.total, p.source))
+        # Preis jeder Viertelstunde (Sub-Slot) für die Anzeige.
+        slot_prices = tuple((ts, p.total, p.source) for ts, p in run)
         return ChargeBlock(
             start=start,
             end=end,
@@ -267,7 +266,7 @@ class LinearStrategy:
             price_eur_per_kwh=weighted_price,
             source=source,
             confidence=confidence,
-            hourly_prices=tuple(hourly.values()),
+            slot_prices=slot_prices,
         )
 
     def _hash(self, target: ChargeTarget, blocks: list[ChargeBlock]) -> str:
@@ -288,49 +287,28 @@ class LinearStrategy:
     ) -> list[tuple[datetime, UnifiedPrice]]:
         """Expandiert Preise auf `self.slot_minutes`-Granularität.
 
-        Detektiert die native Auflösung aus dem Spacing der ersten zwei Preise.
-        Wenn größer als `slot_minutes` → jeder Preis-Eintrag wird in N=native/slot
-        Sub-Slots gleichen Preises aufgeteilt. Wenn gleich oder kleiner → keine
-        Expansion, Original-Timestamps werden geparst und durchgereicht.
+        Die Dauer jedes Eintrags ergibt sich aus dem Raster seiner Quelle
+        (`prices/slots.price_durations`), so dass gemischte Listen
+        (Tibber-Viertelstunden, danach stündliche Prognose) richtig zerlegt werden. Einträge, die länger
+        als `slot_minutes` gelten, werden in N Sub-Slots gleichen Preises
+        aufgeteilt; feinere bleiben unverändert.
 
         Liefert eine Liste `[(slot_start, price)]` sortiert nach `slot_start`.
         """
-        if not prices:
-            return []
-
-        sorted_prices = sorted(prices, key=lambda p: p.startsAt)
-
-        # Native Granularität bestimmen
-        native_minutes = self.slot_minutes
-        if len(sorted_prices) >= 2:
+        parsed: list[tuple[datetime, UnifiedPrice]] = []
+        for p in prices:
             try:
-                t0 = date_parser.isoparse(sorted_prices[0].startsAt)
-                t1 = date_parser.isoparse(sorted_prices[1].startsAt)
-                delta_min = (t1 - t0).total_seconds() / 60
-                if delta_min > 0:
-                    native_minutes = max(self.slot_minutes, int(round(delta_min)))
-            except (ValueError, TypeError):
-                native_minutes = 60
-
-        result: list[tuple[datetime, UnifiedPrice]] = []
-        if native_minutes <= self.slot_minutes:
-            for p in sorted_prices:
-                try:
-                    ts = date_parser.isoparse(p.startsAt)
-                except (ValueError, TypeError):
-                    continue
-                result.append((ts, p))
-            return result
-
-        n_subs = native_minutes // self.slot_minutes
-        for p in sorted_prices:
-            try:
-                start = date_parser.isoparse(p.startsAt)
+                parsed.append((date_parser.isoparse(p.startsAt), p))
             except (ValueError, TypeError):
                 continue
+        parsed.sort(key=lambda tp: tp[0])
+
+        slot = timedelta(minutes=self.slot_minutes)
+        result: list[tuple[datetime, UnifiedPrice]] = []
+        for (start, p), duration in zip(parsed, price_durations(parsed)):
+            n_subs = max(1, int(duration / slot))
             for j in range(n_subs):
-                sub_ts = start + timedelta(minutes=j * self.slot_minutes)
-                result.append((sub_ts, p))
+                result.append((start + j * slot, p))
         return result
 
     def _empty_plan(

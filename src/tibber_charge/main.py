@@ -20,11 +20,13 @@ from tibber_charge.gcal.charge_targets import (
 )
 from tibber_charge.gcal.charging_sync import (
     discard_charging_events_for_targets,
+    finalize_charging_events,
     sync_charge_plans,
 )
 from tibber_charge.gcal.events import CalendarUnavailable
 from tibber_charge.gcal.price_events_sync import sync_forecast_events, sync_tibber_events
 from tibber_charge.hardware.homeassistant import HomeAssistantClient
+from tibber_charge.metering import parse_meter, record_reading
 from tibber_charge.planning.linear import LinearStrategy
 from tibber_charge.localtime import now_local, set_timezone, to_local
 from tibber_charge.planning.types import AUTO_PLAN_TARGET_ID, ChargePlan
@@ -40,6 +42,7 @@ from tibber_charge.prices.mapping import (
 )
 from tibber_charge.prices.estimate import REPLAY_DAYS, estimate_prices
 from tibber_charge.prices.merger import unified_prices
+from tibber_charge.prices.slots import durations, tibber_slot_prices
 from tibber_charge.prices.types import UnifiedPrice
 from tibber_charge.routing import distance_km, prune_cache
 from tibber_charge.vehicle.base import VehicleStatus
@@ -302,7 +305,7 @@ def _extend_with_estimates(
     logging.info(
         f"📈 Preise {to_local(window_end).strftime('%d.%m. %H:%M')}–"
         f"{to_local(end).strftime('%d.%m. %H:%M')} geschätzt aus den letzten {REPLAY_DAYS} Tagen "
-        f"(günstigste Stunde {cheapest * 100:.1f} ct + Aufschlag)."
+        f"(günstigster Preis {cheapest * 100:.1f} ct + Aufschlag)."
     )
     return prices + estimates, max(end, _price_window_end(prices + estimates))
 
@@ -315,8 +318,8 @@ def _expensive_parts(
     """Teile der Zeiträume, deren Preis über `threshold` liegt oder unbekannt ist."""
     starts = [parser.isoparse(p.startsAt) for p in prices]
     cheap = [
-        (s, starts[i + 1] if i + 1 < len(starts) else s + timedelta(hours=1))
-        for i, (s, p) in enumerate(zip(starts, prices))
+        (s, s + d)
+        for s, d, p in zip(starts, durations(starts), prices)
         if p.total <= threshold
     ]
     result = []
@@ -466,10 +469,7 @@ def _price_window_end(prices: list[UnifiedPrice]) -> datetime | None:
     if not prices:
         return None
     starts = sorted(parser.isoparse(p.startsAt) for p in prices)
-    step = starts[-1] - starts[-2] if len(starts) > 1 else timedelta(hours=1)
-    if step <= timedelta(0) or step > timedelta(hours=1):
-        step = timedelta(hours=1)
-    return starts[-1] + step
+    return starts[-1] + durations(starts)[-1]
 
 
 def _log_plan(target, plan: ChargePlan) -> None:
@@ -571,6 +571,10 @@ def _run_locked(base_dir: str, config) -> None:
     if plans is None:
         plans = _stored_plans(state)
 
+    # Zähler vor dem Schalten lesen: Die Energie seit dem letzten Lauf gehört
+    # zum bisherigen Schaltzustand.
+    metering_on = _measure_energy(config, state, tibber_prices, base_dir)
+
     # Phase 7: Hardware-Steuerung über Home Assistant. Vor dem Kalender-Sync,
     # damit ein Kalender-Fehler die Schaltung nicht verzögert oder verhindert.
     _drive_charging(config, state, plans, now)
@@ -581,7 +585,9 @@ def _run_locked(base_dir: str, config) -> None:
     if not replanned:
         return
 
-    # Pläne mit Calendar synchronisieren (Hash-Diffing).
+    # Pläne mit Calendar synchronisieren (Hash-Diffing). Nur mit Energiezähler
+    # werden geplante Werte je Termin für den späteren Ist-Vergleich gemerkt.
+    ledger = state.energy.events if metering_on else None
     if plans:
         state.plans.by_target = sync_charge_plans(
             calendar_id=config.google_calendar_id,
@@ -592,6 +598,7 @@ def _run_locked(base_dir: str, config) -> None:
             now=now,
             targets_by_id=targets_by_id,
             slot_minutes=config.charging.slot_minutes,
+            ledger=ledger,
         )
     elif state.plans.by_target:
         # Keine aktuellen Pläne mehr (z.B. alle Targets gelöscht oder SoC unbekannt)
@@ -599,7 +606,11 @@ def _run_locked(base_dir: str, config) -> None:
         state.plans.by_target = discard_charging_events_for_targets(
             config.google_calendar_id, creds, state.plans, now,
             slot_minutes=config.charging.slot_minutes,
+            ledger=ledger,
         )
+    # Abgelaufene #charging-Termine mit gemessener Energie und Ist-Kosten versehen.
+    if metering_on:
+        finalize_charging_events(creds, state.energy, config.vehicle.vehicle_name, now)
 
     # --- Tibber-Domäne (#Tibber) mit Hash-Diffing ---
     if tibber_only_dicts:
@@ -760,6 +771,26 @@ def _apply_full_soc_threshold(config, status: VehicleStatus | None) -> VehicleSt
         return status
     logging.info(f"🔋 SoC {status.soc}% liegt ab {threshold}% — gilt als voll (100%).")
     return replace(status, soc=100)
+
+
+def _measure_energy(config, state, tibber_prices: list[dict], base_dir: str) -> bool:
+    """Liest den Energiezähler der Wallbox und verbucht die Differenz je
+    Viertelstunde mit Tibber-Preis (metering.py). Liefert, ob die Messung
+    konfiguriert ist; ein Lesefehler lässt die Differenz in den nächsten Lauf
+    wandern."""
+    ha_cfg = config.homeassistant
+    if not ha_cfg.enabled or not ha_cfg.api_token or not ha_cfg.energy_entity_id:
+        return False
+    client = HomeAssistantClient(
+        base_url=ha_cfg.base_url, api_token=ha_cfg.api_token, timeout_seconds=ha_cfg.timeout_seconds,
+    )
+    kwh = parse_meter(client.get_state(ha_cfg.energy_entity_id))
+    if kwh is None:
+        logging.warning(f"⚠️ Energiezähler {ha_cfg.energy_entity_id} nicht lesbar; Messung im nächsten Lauf.")
+        return True
+    # Eigener Zeitstempel: Bis hierher kann der Lauf schon einige Sekunden brauchen.
+    record_reading(state.energy, kwh, now_local(), tibber_slot_prices(tibber_prices), base_dir)
+    return True
 
 
 # Bis wann nach der Erinnerungszeit ein Ladeblock "heute Nacht" ist.

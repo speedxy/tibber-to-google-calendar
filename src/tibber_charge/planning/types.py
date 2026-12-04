@@ -19,8 +19,9 @@ class ChargeBlock:
     price_eur_per_kwh: float    # Durchschnittspreis (inkl. Penalty bei Forecast)
     source: str                 # "tibber" | "open_meteo" | "corrently"
     confidence: float           # 1.0 für Tibber, <1.0 für Forecast
-    # Stundenpreise im Block: (Beginn im Block, €/kWh inkl. Penalty, Quelle).
-    hourly_prices: tuple[tuple[datetime, float, str], ...] = ()
+    # Preise je Viertelstunde (Sub-Slot) im Block: (Beginn, €/kWh inkl. Penalty, Quelle).
+    # Bis 2026-12-04 je Stunde als `hourly_prices`.
+    slot_prices: tuple[tuple[datetime, float, str], ...] = ()
 
     def to_dict(self) -> dict:
         return {
@@ -31,9 +32,9 @@ class ChargeBlock:
             "price_eur_per_kwh": self.price_eur_per_kwh,
             "source": self.source,
             "confidence": self.confidence,
-            "hourly_prices": [
+            "slot_prices": [
                 {"start": ts.isoformat(), "total": total, "source": src}
-                for ts, total, src in self.hourly_prices
+                for ts, total, src in self.slot_prices
             ],
         }
 
@@ -48,9 +49,9 @@ class ChargeBlock:
             price_eur_per_kwh=float(data["price_eur_per_kwh"]),
             source=data["source"],
             confidence=float(data["confidence"]),
-            hourly_prices=tuple(
+            slot_prices=tuple(
                 (datetime.fromisoformat(h["start"]), float(h["total"]), h["source"])
-                for h in data.get("hourly_prices") or []
+                for h in data.get("slot_prices") or data.get("hourly_prices") or []
             ),
         )
 

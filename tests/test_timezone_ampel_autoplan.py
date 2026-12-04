@@ -248,18 +248,18 @@ def _priced_block(source: str) -> ChargeBlock:
     return ChargeBlock(
         start=NOW, end=NOW + timedelta(hours=2), expected_kwh=20.0, expected_cost_eur=6.0,
         price_eur_per_kwh=0.30, source=source, confidence=0.5,
-        hourly_prices=((NOW, 0.287, source), (NOW + timedelta(hours=1), 0.315, source)),
+        slot_prices=((NOW, 0.287, source), (NOW + timedelta(hours=1), 0.315, source)),
     )
 
 
 def test_ladetermin_titel_zeigt_geschaetzte_preise():
     title = build_charging_event_title(_plan("t1"), "Auto", 47, _priced_block("epex_predictor"))
-    assert title == "🔋 Lade Auto (⇒ 47%): ~28.7-31.5ct #charging"
+    assert title == "🔋 Lade Auto (⇒ 47%): ~28.7-31.5ct, ~6.00 € #charging"
 
 
 def test_ladetermin_titel_bestaetigte_preise_ohne_tilde():
     title = build_charging_event_title(_plan("t1"), "Auto", 47, _priced_block("tibber"))
-    assert title == "🔋 Lade Auto (⇒ 47%): 28.7-31.5ct #charging"
+    assert title == "🔋 Lade Auto (⇒ 47%): 28.7-31.5ct, ~6.00 € #charging"
 
 
 def test_ladetermin_beschreibung_mit_stundenpreisen():
@@ -276,8 +276,8 @@ def test_planer_liefert_stundenpreise_ab_blockbeginn():
     # 12.5 kWh bei 10 kW, 15-min-Slots → 1,25 h in den günstigen Stunden 5-8
     plan = LinearStrategy(buffer_factor=1.0).plan(t, 100 - 21, 60.0, 10.0, _prices(24), NOW)
     [b] = plan.blocks
-    assert [round(p, 2) for _, p, _ in b.hourly_prices] == [0.10] * len(b.hourly_prices)
-    assert b.hourly_prices[0][0] == b.start
+    assert [round(p, 2) for _, p, _ in b.slot_prices] == [0.10] * len(b.slot_prices)
+    assert b.slot_prices[0][0] == b.start
 
 
 def test_mindestziel_modus_laedt_auf_auto_ziel():

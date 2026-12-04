@@ -10,12 +10,20 @@ Workflow:
 3. FIFO-Cap (500), drop unbefüllte Samples zuerst — gefüllte Pairs sind die
    eigentlich wertvolle Datenbasis für späteres Curve-Fitting (V1.5+).
 
+Ausgewertet wird stündlich, auch seit Tibber und EpexPredictor Viertelstunden
+liefern (2026-12-04): Prognose und Tibber-Preis werden je Stunde gemittelt.
+So reicht der Puffer weiter zurück, und die Stundenwerte der Wetter-Heuristik
+bleiben vergleichbar.
+
 Kein Auto-Tuning in V1 — die Daten landen in `state.forecast.calibration_samples`
 und werden via `scripts/calibration_report.py` ausgewertet.
 """
 from __future__ import annotations
 
 import logging
+import statistics
+from collections import Counter
+from dataclasses import replace
 from datetime import datetime
 
 from dateutil import parser as date_parser
@@ -41,7 +49,7 @@ def record_predictions(state: State, forecasts: list[UnifiedPrice], now: datetim
     seen = {hour_key(s.get("target_hour") or "") for s in samples}
     new_count = 0
 
-    for up in forecasts:
+    for up in _hourly_means(forecasts):
         key = hour_key(up.startsAt)
         if key is None or key in seen:
             continue  # First-write-wins: behalte die früheste Vorhersage
@@ -102,7 +110,7 @@ def match_observations(state: State, now: datetime) -> int:
     # Abgleich über einen normalisierten Stundenschlüssel, NICHT über den Text:
     # Tibber schreibt "…T00:00:00.000+02:00", Prognosen "…T00:00:00+02:00".
     # Bis 2026-10-19 wurde per Textvergleich nie ein einziges Sample gematcht.
-    tibber_by_hour: dict[str, dict] = {}
+    by_hour: dict[str, list[dict]] = {}
     tibber = state.tibber
     for p in (
         list(tibber.yesterday_prices or [])
@@ -110,17 +118,18 @@ def match_observations(state: State, now: datetime) -> int:
         + list(tibber.tomorrow_prices or [])
     ):
         key = hour_key(p.get("startsAt") or "")
-        total = p.get("total")
-        if key is None or total is None:
+        if key is None or p.get("total") is None:
             continue
+        by_hour.setdefault(key, []).append(p)
+    # Viertelstunden zu Stundenmitteln; Tibbers Level: das häufigste der Stunde.
+    tibber_by_hour: dict[str, dict] = {}
+    for key, entries in by_hour.items():
         try:
-            tibber_by_hour[key] = {
-                "total": float(total),
-                "level": p.get("level"),
-            }
+            total = statistics.fmean(float(p["total"]) for p in entries)
         except (TypeError, ValueError):
             continue
-
+        level = Counter(p.get("level") for p in entries).most_common(1)[0][0]
+        tibber_by_hour[key] = {"total": total, "level": level}
     if not tibber_by_hour:
         return 0
 
@@ -138,6 +147,37 @@ def match_observations(state: State, now: datetime) -> int:
     if filled:
         logging.info(f"📊 Kalibrierung: {filled} Forecast-Stunden mit Tibber-Realität gematcht.")
     return filled
+
+
+def _hourly_means(forecasts: list[UnifiedPrice]) -> list[UnifiedPrice]:
+    """Prognose je Stunde gemittelt. Stunden ohne den Eintrag zur vollen Stunde
+    (Prognose beginnt mitten in der Stunde) fallen weg, ihr Mittel wäre nicht
+    mit Tibbers Stundenmittel vergleichbar."""
+    groups: dict[str, list[tuple[datetime, UnifiedPrice]]] = {}
+    for up in forecasts:
+        try:
+            ts = date_parser.isoparse(up.startsAt)
+        except (ValueError, TypeError):
+            continue
+        key = hour_key(up.startsAt)
+        if key is not None:
+            groups.setdefault(key, []).append((ts, up))
+    result = []
+    for entries in groups.values():
+        entries.sort(key=lambda tp: tp[0])
+        first_ts, first = entries[0]
+        if first_ts.minute != 0:
+            continue
+        if len(entries) == 1:
+            result.append(first)
+            continue
+        raws = [up.raw_total for _, up in entries if up.raw_total is not None]
+        result.append(replace(
+            first,
+            total=statistics.fmean(up.total for _, up in entries),
+            raw_total=statistics.fmean(raws) if raws else None,
+        ))
+    return result
 
 
 def _trim_samples(state: State, max_samples: int = MAX_SAMPLES) -> None:

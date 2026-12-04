@@ -235,16 +235,18 @@ def update_event(
     calendar_id: str,
     creds: Credentials,
     event_id: str,
-    end_time: datetime,
+    end_time: datetime | None,
     summary: str | None = None,
     description: str | None = None,
 ) -> bool:
-    """Patcht Ende und optional Titel/Beschreibung eines Events. Start,
-    Farbe und Erinnerungen bleiben unverändert.
+    """Patcht Ende (None = unverändert) und optional Titel/Beschreibung eines
+    Events. Start, Farbe und Erinnerungen bleiben unverändert.
 
     Liefert True bei Erfolg.
     """
-    body: dict = {"end": {"dateTime": to_local(end_time).isoformat(), "timeZone": timezone_name()}}
+    body: dict = {}
+    if end_time is not None:
+        body["end"] = {"dateTime": to_local(end_time).isoformat(), "timeZone": timezone_name()}
     if summary is not None:
         body["summary"] = summary
     if description is not None:
@@ -252,7 +254,8 @@ def update_event(
     try:
         service = calendar_service(creds)
         service.events().patch(calendarId=calendar_id, eventId=event_id, body=body).execute(num_retries=NUM_RETRIES)
-        logging.info(f"✏️ Event angepasst: {event_id} (Ende {to_local(end_time).strftime('%d.%m. %H:%M')})")
+        detail = f" (Ende {to_local(end_time).strftime('%d.%m. %H:%M')})" if end_time is not None else ""
+        logging.info(f"✏️ Event angepasst: {event_id}{detail}")
         return True
     except CALENDAR_ERRORS as error:
         logging.error(f"❌ Fehler beim Patchen Event {event_id}: {error}")

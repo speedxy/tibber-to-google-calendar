@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from dateutil import parser
+
+from tibber_charge.prices.slots import durations
 
 
 PRICE_LEVELS = ("NEGATIVE", "VERY_CHEAP", "CHEAP", "EXPENSIVE", "VERY_EXPENSIVE")
@@ -12,9 +14,11 @@ PRICE_LEVELS = ("NEGATIVE", "VERY_CHEAP", "CHEAP", "EXPENSIVE", "VERY_EXPENSIVE"
 def group_price_periods(prices: list[dict]) -> dict[str, list[tuple[datetime, datetime]]]:
     """Gruppiert Preisperioden anhand der Tibber-Kategorisierung.
 
-    Stunden mit negativem Preis werden separat als NEGATIVE gruppiert und
-    nicht zusätzlich in CHEAP/VERY_CHEAP einsortiert. NORMAL-Stunden beenden
-    nur Perioden und erzeugen keine eigenen (hält den Kalender übersichtlich).
+    Viertelstunden (bzw. Stunden aus älteren Quellen) mit negativem Preis
+    werden separat als NEGATIVE gruppiert und nicht zusätzlich in
+    CHEAP/VERY_CHEAP einsortiert. NORMAL-Einträge beenden nur Perioden und
+    erzeugen keine eigenen (hält den Kalender übersichtlich). Erwartet eine
+    aufsteigend sortierte Liste.
     """
     categorized_periods: dict[str, list[tuple[datetime, datetime]]] = {
         level: [] for level in PRICE_LEVELS
@@ -51,12 +55,14 @@ def group_price_periods(prices: list[dict]) -> dict[str, list[tuple[datetime, da
                 categorized_periods[level].append((start, price_time))
                 current_periods[level] = None
 
-    # Offene Perioden mit der letzten bekannten Stunde + 1h abschließen
+    # Offene Perioden mit dem Ende des letzten Eintrags abschließen (Raster der Quelle)
     if last_time is not None:
+        starts = [parser.isoparse(p["startsAt"]) for p in prices]
+        last_duration = durations(starts)[-1]
         for level in current_periods:
             start = current_periods[level]
             if start is not None:
-                categorized_periods[level].append((start, last_time + timedelta(hours=1)))
+                categorized_periods[level].append((start, last_time + last_duration))
 
     logging.info("📊 Erkannte Preisperioden:")
     for level, periods in categorized_periods.items():

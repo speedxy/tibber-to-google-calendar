@@ -35,6 +35,9 @@ class TibberCache:
     next_retry_after: str | None = None
     backoff_seconds: int = 0
     tomorrow_given_up_for_date: str | None = None
+    # Auflösung von today/tomorrow (Tibber-API `PriceResolution`). None = alter
+    # Stunden-Cache von vor 2026-12-04; der wird einmal sofort neu geholt.
+    resolution: str | None = None
 
 
 @dataclass
@@ -79,6 +82,21 @@ class HardwareState:
 
 
 @dataclass
+class EnergyState:
+    """Messung am Energiezähler der Wallbox (metering.py).
+
+    `slots`: gemessene Energie je Viertelstunde der letzten Tage,
+    Schlüssel = slots.slot_key, Wert = {kwh, cost, unpriced_kwh}.
+    `events`: #charging-Termine, deren tatsächliche Kosten nach Ende in den
+    Termin geschrieben werden, Schlüssel = Event-ID.
+    """
+    last_reading_at: str | None = None
+    last_reading_kwh: float | None = None
+    slots: dict[str, dict] = field(default_factory=dict)
+    events: dict[str, dict] = field(default_factory=dict)
+
+
+@dataclass
 class CalendarEventsCache:
     """Hash für eine Calendar-Event-Klasse (z.B. #Tibber, #Vorhersage).
 
@@ -101,6 +119,7 @@ class State:
     vehicle: VehicleStateCache = field(default_factory=VehicleStateCache)
     plans: PlansCache = field(default_factory=PlansCache)
     hardware: HardwareState = field(default_factory=HardwareState)
+    energy: EnergyState = field(default_factory=EnergyState)
     tibber_events: CalendarEventsCache = field(default_factory=CalendarEventsCache)
     forecast_events: CalendarEventsCache = field(default_factory=CalendarEventsCache)
     # Kalender (GOOGLE_CALENDAR_ID), für den plans gilt, und Kalender
@@ -183,6 +202,13 @@ def load_state(base_dir: str) -> State:
         logging.warning(f"⚠️ HardwareState-Felder ungültig ({e}). Verwende leeren Hardware-State.")
         hardware = HardwareState()
 
+    energy_raw = data.get("energy", {}) or {}
+    try:
+        energy = EnergyState(**energy_raw)
+    except TypeError as e:
+        logging.warning(f"⚠️ EnergyState-Felder ungültig ({e}). Verwende leeren Energie-State.")
+        energy = EnergyState()
+
     # event_ids: bis 2026-11-25 mitgespeichert, aber nie gelesen (gelöscht wird
     # per Hashtag). Alte state.json enthält das Feld noch.
     tibber_events_raw = dict(data.get("tibber_events", {}) or {})
@@ -203,7 +229,7 @@ def load_state(base_dir: str) -> State:
 
     return State(
         schema_version=version, tibber=tibber, forecast=forecast,
-        vehicle=vehicle, plans=plans, hardware=hardware,
+        vehicle=vehicle, plans=plans, hardware=hardware, energy=energy,
         tibber_events=tibber_events, forecast_events=forecast_events,
         calendar_id=data.get("calendar_id"),
         price_calendar_id=data.get("price_calendar_id"),

@@ -2,7 +2,7 @@
 
 Ein selbstgehostetes Smart-Charging-System für Elektroautos. Das Skript:
 
-* zieht stündliche Strompreise von [Tibber](https://tibber.com) und (für Tag 3–7) eine Börsenpreis-Prognose von [EpexPredictor](https://github.com/b3nn0/EpexPredictor) (Rückfall: Wetter-Heuristik über [Open-Meteo](https://open-meteo.com/)),
+* zieht Viertelstunden-Strompreise von [Tibber](https://tibber.com) und (für Tag 3–7) eine Börsenpreis-Prognose von [EpexPredictor](https://github.com/b3nn0/EpexPredictor) (Rückfall: Wetter-Heuristik über [Open-Meteo](https://open-meteo.com/)),
 * liest aus deinem Google Calendar Ladeziele (z. B. „80 % bis Mo 07:00"),
 * fragt den aktuellen Ladezustand (SoC) und den Stecker-Status deines Autos über die [Tibber Data API](https://data-api.tibber.com/docs/) ab (kostenlos, wenn das Auto in der Tibber-App verbunden ist; alternativ über [Tessie](https://tessie.com)),
 * berechnet, wann zu welchem Preis geladen werden soll,
@@ -214,11 +214,14 @@ In der Oberfläche den Helfer zuerst mit dem technischen Namen (z. B. `tibber_ch
     "charging_entity_id": "input_boolean.tibber_charging_active",
     "heartbeat_entity_id": "input_datetime.tibber_last_heartbeat",
     "plug_entity_id": "binary_sensor.keba_p30_plug",
+    "energy_entity_id": "sensor.keba_p30_total_energy",
     "timeout_seconds": 5.0
 }
 ```
 
 `base_url` ist die URL, unter der dein HA aus dem Skript heraus erreichbar ist. `plug_entity_id` ist optional: der Stecker-Sensor der Wallbox. Er ersetzt den Steckerstatus vom Fahrzeug-Provider, weil Tibber diesen teils stundenlang verzögert meldet.
+
+`energy_entity_id` ist ebenfalls optional: der fortlaufende Energiezähler der Wallbox (kWh). Damit protokolliert das Skript, was tatsächlich geladen wurde und was es gekostet hat (siehe „Ladeprotokoll und tatsächliche Kosten“).
 
 **Schritt 4: KEBA in HA** (falls noch nicht vorhanden)
 
@@ -520,7 +523,7 @@ Das Skript erstellt vier Event-Typen, alle mit Hashtags zur Identifikation:
 |---------|--------|------|
 | `#Tibber` | Preis-Perioden als Ampel: 🟢 günstig, 🔴 teuer (auch als Terminfarbe); normale Stunden bleiben frei | Tag 0–1, neu bei geänderten Preisen |
 | `#Vorhersage` | Geschätzte Preis-Perioden aus der Preisprognose, gleiche Ampel mit „(Prognose)“ | Tag 2–7, zweimal täglich aktualisiert |
-| `#charging` 🔋 | Konkrete Lade-Blöcke (kommen aus Plänen), Titel zeigt den erwarteten Akkustand am Blockende | bei `#charge`-Zielen oder Auto-Planung |
+| `#charging` 🔋 | Konkrete Lade-Blöcke (kommen aus Plänen), Titel zeigt den erwarteten Akkustand am Blockende, Preisspanne und geschätzte Kosten; mit Energiezähler nach Ende die gemessene Energie und die tatsächlichen Kosten | bei `#charge`-Zielen oder Auto-Planung |
 | `#charge` (Input) | Du legst diese an. Skript überschreibt nur Description | Nutzer-gesteuert |
 | `#nocharge` (Input) | Sperrzone: Auto nicht an der Wallbox, keine Ladeblöcke | Nutzer-gesteuert |
 
@@ -547,11 +550,20 @@ Tibber wird nicht bei jedem Cron-Tick abgefragt. `today`-Preise werden 1× pro T
 
 Schreibvorgänge sind atomar (`tmp + os.replace + fsync`); `state.lock` verhindert parallele Cron-Läufe. Löschen ist immer sicher — nächster Lauf rebuilded.
 
-### **15-Minuten-Slot-Granularität**
+### **Viertelstunden-Preise**
 
-Tibber und die Prognose liefern stündliche Preise (EpexPredictors 15-Minuten-Werte werden zu Stundenmitteln zusammengefasst). Der Planer expandiert sie intern in 4×15-min-Sub-Slots gleichen Preises (`CHARGING.slot_minutes`, Default 15). Damit kann das Schaltfenster passgenau auf die benötigte Energiemenge zugeschnitten werden — z. B. 11:00–14:15 statt 11:00–15:00 bei 31 kWh Bedarf.
+Tibber rechnet in Viertelstunden ab, deshalb arbeitet das Skript durchgehend mit Viertelstundenpreisen: Tibber (`priceInfo(resolution: QUARTER_HOURLY)`, 96 Preise pro Tag) und EpexPredictor liefern sie direkt. Stundenwerte (Open-Meteo, Corrently, Tibbers Preishistorie für Schätzungen hinter dem Preisfenster) werden in vier Viertelstunden gleichen Preises zerlegt. Der Planer wählt die günstigsten Viertelstunden (`CHARGING.slot_minutes`, Default 15), z. B. 11:00–14:15 statt 11:00–15:00 bei 31 kWh Bedarf. Die `#Tibber`- und `#Vorhersage`-Termine beginnen und enden ebenfalls auf die Viertelstunde genau. Die Kalibrierung der Prognose wertet weiter stündlich aus (Stundenmittel beider Seiten).
 
-Außerdem werden die letzten ~1 kWh des teuersten gewählten Slots **cheapest-first** verteilt: günstige Stunden voll, der teuerste belegte Sub-Slot bekommt nur den Rest. Die ausgewiesene `expected_kwh` und `expected_cost_eur` matchen damit `kwh_needed`, nicht naiv `slots × kW`.
+Außerdem werden die letzten ~1 kWh des teuersten gewählten Slots **cheapest-first** verteilt: günstige Viertelstunden voll, die teuerste belegte bekommt nur den Rest. Die ausgewiesene `expected_kwh` und `expected_cost_eur` matchen damit `kwh_needed`, nicht naiv `slots × kW`.
+
+### **Ladeprotokoll und tatsächliche Kosten**
+
+Mit `HOMEASSISTANT.energy_entity_id` (KEBA P30: `sensor.keba_p30_total_energy`) liest jeder Lauf den Energiezähler der Wallbox. Die Differenz zum vorigen Lauf wird zeitanteilig auf die Viertelstunden verteilt und mit Tibbers Preis der jeweiligen Viertelstunde bewertet.
+
+* **`charging_log.csv`** neben `state.json`: eine Zeile je Messintervall und Viertelstunde (`slot_start`, `kwh`, `eur_per_kwh`, `cost_eur`, `measured_from`, `measured_to`). Summen pro Ladevorgang, Tag oder Monat lassen sich daraus in jeder Tabellenkalkulation bilden. Die Datei ist gitignored und überlebt das Löschen von `state.json`.
+* **`#charging`-Termine:** Vorher zeigt der Titel die geschätzten Kosten (`🔋 Lade Tesla (⇒ 80%): 28.1-30.2ct, ~4.20 € #charging`). Nach dem Ende des Termins ersetzt das Skript Titel und Beschreibung durch die gemessenen Werte (`🔋 Tesla geladen: 14.2 kWh, 4.05 € (Ø 28.5ct) #charging`). Die Beschreibung nennt zusätzlich die Schätzung vorab und listet jede Viertelstunde mit kWh, Preis und Kosten.
+
+**Genauigkeit:** Gemessen wird auf der Wechselstromseite der Wallbox, Ladeverluste im Auto sind also enthalten, wie beim Hauszähler. Ein geeichter Zähler (MID) liegt bei etwa ±1–2 %, der Zähler einer KEBA ohne MID hat keine zugesicherte Toleranz, liegt in der Praxis aber im Bereich weniger Prozent. Die Zuordnung zu den Viertelstunden ist bis auf die Sekunden genau, die der Lauf nach Slotbeginn startet. Fällt ein Lauf aus, wird die Energie gleichmäßig über die Lücke verteilt. Die Kosten enthalten den Tibber-Arbeitspreis (`total`: Börsenpreis, Netzentgelt, Steuern, Abgaben, Tibber-Aufschlag), aber keine Grundgebühr und keinen Tibber-Monatsbeitrag. Das Laden, das im Termin nachläuft, bis die Wallbox nach Blockende abgeschaltet ist (wenige Sekunden), steht nur im Protokoll, nicht im Termin.
 
 ### **Hash-Diffing für Calendar-Events**
 

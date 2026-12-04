@@ -41,9 +41,13 @@ def test_schreibt_letzte_14_tage_zyklisch_fort():
     hist = _history(cheap_hours={24})  # gestern 12:00 UTC günstig
     est = estimate_prices(hist, NOW, NOW + 30 * D)
     cheap = [p for p in est if p.raw_total == 0.30]
-    # Stunde NOW − 24 h taucht alle 14 Tage wieder auf.
+    # Stunde NOW − 24 h taucht alle 14 Tage wieder auf, als vier Viertelstunden.
     starts = [datetime.fromisoformat(p.startsAt) for p in cheap]
-    assert starts == [NOW - D + REPLAY_DAYS * D, NOW - D + 2 * REPLAY_DAYS * D]
+    quarters = [timedelta(minutes=15 * j) for j in range(4)]
+    assert starts == (
+        [NOW - D + REPLAY_DAYS * D + q for q in quarters]
+        + [NOW - D + 2 * REPLAY_DAYS * D + q for q in quarters]
+    )
     assert cheap[0].total == pytest.approx(0.30 + ESTIMATE_PENALTY)
     assert cheap[0].source == ESTIMATE_SOURCE
 
@@ -53,7 +57,7 @@ def test_nutzt_nur_die_letzten_14_tage():
     hist = _history(cheap_hours={20 * 24})
     est = estimate_prices(hist, NOW, NOW + 30 * D)
     assert all(p.raw_total == 0.40 for p in est)
-    assert len(est) == 30 * 24
+    assert len(est) == 30 * 24 * 4
 
 
 def test_leer_ohne_verlauf_oder_zeitraum():
@@ -61,9 +65,11 @@ def test_leer_ohne_verlauf_oder_zeitraum():
     assert estimate_prices(_history(), NOW, NOW) == []
 
 
-def test_beginnt_zur_vollen_stunde():
-    est = estimate_prices(_history(), NOW + timedelta(minutes=30), NOW + 3 * H)
-    assert [datetime.fromisoformat(p.startsAt) for p in est] == [NOW + H, NOW + 2 * H]
+def test_beginnt_zur_naechsten_viertelstunde():
+    est = estimate_prices(_history(), NOW + timedelta(minutes=20), NOW + H)
+    assert [datetime.fromisoformat(p.startsAt) for p in est] == [
+        NOW + timedelta(minutes=30), NOW + timedelta(minutes=45),
+    ]
 
 
 # ---- Planung ----

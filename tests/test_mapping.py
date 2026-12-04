@@ -23,6 +23,10 @@ def _hours(n: int, start: datetime = NOW.replace(hour=0)) -> list[datetime]:
     return [start + timedelta(hours=i) for i in range(n)]
 
 
+def _quarters(n: int, start: datetime = NOW.replace(hour=0)) -> list[datetime]:
+    return [start + timedelta(minutes=15 * i) for i in range(n)]
+
+
 def _tibber(ts: datetime, total: float) -> dict:
     # Tibber-Schreibweise mit Millisekunden
     return {"startsAt": ts.strftime("%Y-%m-%dT%H:%M:%S.000%z")[:-2] + ":00", "total": total, "level": "NORMAL"}
@@ -48,14 +52,23 @@ def test_fit_findet_tibber_formel_exakt():
     assert m is not None
     assert abs(m.a - 0.199) < 1e-9
     assert abs(m.b - 1.19) < 1e-9
-    assert m.samples == 24
+    assert m.samples == 96   # Stundenwerte zählen als vier Viertelstunden
     assert m.source == "epex_predictor"
 
 
 def test_fit_zu_wenige_vergleichsstunden():
-    hours = _hours(MIN_OVERLAP - 1)
-    m = fit_mapping([_tibber(h, 0.4) for h in hours], [_fc(h, 0.2) for h in hours], NOW)
+    slots = _quarters(MIN_OVERLAP - 1)
+    m = fit_mapping([_tibber(t, 0.4) for t in slots], [_fc(t, 0.2) for t in slots], NOW)
     assert m is None
+
+
+def test_fit_viertelstunden_tibber_gegen_stuendliche_prognose():
+    """Open-Meteo liefert Stunden, Tibber Viertelstunden: jede Viertelstunde zählt."""
+    hours = _hours(12)
+    tibber = [_tibber(t, 0.30 + 0.001 * i) for i, t in enumerate(_quarters(48))]
+    m = fit_mapping(tibber, [_fc(h, 0.1) for h in hours], NOW, )
+    assert m is not None
+    assert m.samples == MIN_OVERLAP
 
 
 def test_fit_ohne_streuung_nur_niveau():

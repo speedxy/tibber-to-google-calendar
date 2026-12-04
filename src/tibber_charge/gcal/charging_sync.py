@@ -4,6 +4,10 @@ Pro `#charge`-Ziel werden `#charging`-Sub-Events erstellt (eines pro
 ChargeBlock) und die Description des `#charge`-Events selbst wird mit
 einer Zusammenfassung des Plans aktualisiert. Hash-Diffing sorgt dafür,
 dass unveränderte Pläne **null** Calendar-API-Calls erzeugen.
+
+Mit Energiezähler (`HOMEASSISTANT.energy_entity_id`) bekommt jeder Termin nach
+seinem Ende die gemessene Energie und die tatsächlichen Kosten in Titel und
+Beschreibung (`finalize_charging_events`); vorher stehen dort die geschätzten.
 """
 from __future__ import annotations
 
@@ -20,9 +24,10 @@ from tibber_charge.gcal.events import (
     update_event,
     update_event_description,
 )
+from tibber_charge import metering
 from tibber_charge.localtime import to_local
 from tibber_charge.planning.types import AUTO_PLAN_TARGET_ID, ChargeBlock, ChargePlan
-from tibber_charge.state import PlansCache
+from tibber_charge.state import EnergyState, PlansCache
 
 
 # Horizont für Orphan-Scan: muss mindestens so weit wie Tibber+Forecast reichen.
@@ -59,7 +64,7 @@ def _is_estimate(source: str) -> bool:
 
 def block_price_range(block: ChargeBlock) -> str:
     """Preisspanne des Blocks in ct wie bei #Tibber, Schätzungen mit "~"."""
-    prices = block.hourly_prices or ((block.start, block.price_eur_per_kwh, block.source),)
+    prices = block.slot_prices or ((block.start, block.price_eur_per_kwh, block.source),)
     values = [round(total * 100, 1) for _, total, _ in prices]
     lo, hi = min(values), max(values)
     text = f"{lo:.1f}ct" if lo == hi else f"{lo:.1f}-{hi:.1f}ct"
@@ -70,10 +75,14 @@ def build_charging_event_title(
     plan: ChargePlan, vehicle_name: str, soc: int | None = None, block: ChargeBlock | None = None,
 ) -> str:
     """`soc` = erwarteter SoC am Blockende; ohne Angabe der Ziel-SoC.
-    Mit `block` steht dessen Preisspanne im Titel."""
+    Mit `block` stehen dessen Preisspanne und die geschätzten Kosten im Titel;
+    nach dem Ladeblock ersetzt `build_charged_event_title` den Titel."""
     soc = plan.target_soc if soc is None else soc
     auto = ", Auto-Planung" if plan.target_event_id == AUTO_PLAN_TARGET_ID else ""
-    price = f": {block_price_range(block)}" if block is not None else ""
+    price = (
+        f": {block_price_range(block)}, ~{_euro(block.expected_cost_eur)}"
+        if block is not None else ""
+    )
     return f"🔋 Lade {vehicle_name} (⇒ {soc}%{auto}){price} #charging"
 
 
@@ -88,22 +97,75 @@ def build_charging_event_description(block: ChargeBlock, plan: ChargePlan, soc: 
     return (
         f"{date_str} {start_str}–{end_str}: "
         f"{block.expected_kwh:.1f} kWh auf {plan.target_soc if soc is None else soc}% "
-        f"({block.expected_cost_eur:.2f} €)"
+        f"(geschätzt {_euro(block.expected_cost_eur)})"
         f"{forecast_note}"
         f"{_AUTO_PLAN_NOTE if plan.target_event_id == AUTO_PLAN_TARGET_ID else ''}"
-        f"{_hourly_lines(block)}"
+        f"{_slot_lines(block)}"
     )
 
 
-def _hourly_lines(block: ChargeBlock) -> str:
-    """Stundenpreise wie in der #Tibber-Beschreibung, Schätzungen mit "~"."""
-    if not block.hourly_prices:
+def _euro(value: float) -> str:
+    return f"{value:.2f} €"
+
+
+def _slot_lines(block: ChargeBlock) -> str:
+    """Viertelstundenpreise wie in der #Tibber-Beschreibung, Schätzungen mit "~".
+    Aufeinanderfolgende gleiche Preise (Stundenwerte der Prognose) in einer Zeile."""
+    if not block.slot_prices:
         return ""
-    lines = [
-        f"{to_local(ts).strftime('%H:%M')}: {'~' if _is_estimate(src) else ''}{total * 100:.1f}ct"
-        for ts, total, src in block.hourly_prices
-    ]
+    runs: list[list] = []
+    for ts, total, src in block.slot_prices:
+        if runs and runs[-1][2] == total and runs[-1][3] == src:
+            runs[-1][1] = ts
+        else:
+            runs.append([ts, ts, total, src])
+    lines = []
+    for first, last, total, src in runs:
+        when = to_local(first).strftime("%H:%M")
+        if last != first:
+            when += f"–{to_local(last).strftime('%H:%M')}"
+        lines.append(f"{when}: {'~' if _is_estimate(src) else ''}{total * 100:.1f}ct")
     return "\n\n" + "\n".join(lines)
+
+
+def build_charged_event_title(vehicle_name: str, kwh: float, cost: float | None) -> str:
+    """Titel nach dem Ladeblock: gemessene Energie und tatsächliche Kosten."""
+    if kwh < 0.05:
+        return f"🔋 {vehicle_name}: nicht geladen #charging"
+    if cost is None:
+        return f"🔋 {vehicle_name} geladen: {kwh:.1f} kWh #charging"
+    return f"🔋 {vehicle_name} geladen: {kwh:.1f} kWh, {_euro(cost)} (Ø {cost / kwh * 100:.1f}ct) #charging"
+
+
+def build_charged_event_description(
+    entry: dict, slots: list[tuple[datetime, dict]], kwh: float, cost: float | None, unpriced: float,
+) -> str:
+    """Beschreibung nach dem Ladeblock: Ist-Werte, Schätzung vorab, je Viertelstunde."""
+    start = to_local(datetime.fromisoformat(entry["start"]))
+    end = to_local(datetime.fromisoformat(entry["end"]))
+    lines = [f"{start.strftime('%d.%m.%Y %H:%M')}–{end.strftime('%H:%M')}"]
+    if kwh < 0.05:
+        lines.append("Tatsächlich: nicht geladen (Wallbox-Zähler unverändert).")
+    elif cost is None:
+        lines.append(f"Tatsächlich: {kwh:.2f} kWh, Kosten unbekannt (kein Tibber-Preis).")
+    else:
+        lines.append(f"Tatsächlich: {kwh:.2f} kWh für {_euro(cost)} (Ø {cost / kwh * 100:.1f} ct/kWh)")
+        if unpriced >= 0.005:
+            lines.append(f"⚠️ Ohne Tibber-Preis, nicht in den Kosten: {unpriced:.2f} kWh")
+    if entry.get("planned_kwh") is not None:
+        lines.append(
+            f"Geschätzt vorab: {entry['planned_kwh']:.1f} kWh für ~{_euro(entry.get('planned_cost') or 0.0)}"
+        )
+    lines.append("Gemessen am Wallbox-Zähler, Tibber-Arbeitspreis je Viertelstunde, ohne Grundgebühr.")
+    if slots:
+        lines.append("")
+        for ts, slot in slots:
+            line = f"{to_local(ts).strftime('%H:%M')}: {slot['kwh']:.2f} kWh"
+            if slot.get("unpriced_kwh", 0) < slot["kwh"] - 1e-9 and slot["kwh"] > 0:
+                price = slot["cost"] / (slot["kwh"] - slot.get("unpriced_kwh", 0))
+                line += f" × {price * 100:.1f}ct = {_euro(slot['cost'])}"
+            lines.append(line)
+    return "\n".join(lines)
 
 
 _AUTO_PLAN_NOTE = (
@@ -184,6 +246,7 @@ def _slot_floor(now: datetime, slot_minutes: int) -> datetime:
 
 def _retire_child(
     calendar_id: str, creds: Credentials, child: dict, now: datetime, slot_minutes: int = 15,
+    ledger: dict | None = None,
 ) -> None:
     """Nimmt einen Termin aus dem Plan, ohne den Verlauf zu verlieren.
 
@@ -195,8 +258,10 @@ def _retire_child(
     mehr im State; der Orphan-Scan sieht ihn nicht, weil er nur Termine mit
     Ende nach `now` listet.
     """
+    ledger = {} if ledger is None else ledger
     if not child.get("start") or not child.get("end"):
-        delete_event_by_id(calendar_id, creds, child["id"])
+        if delete_event_by_id(calendar_id, creds, child["id"]):
+            metering.cut_event(ledger, child["id"], None)
         return
     start = datetime.fromisoformat(child["start"])
     end = datetime.fromisoformat(child["end"])
@@ -204,9 +269,11 @@ def _retire_child(
         return
     cut = _slot_floor(now, slot_minutes)
     if start < cut:
-        update_event(calendar_id, creds, child["id"], end_time=cut)
+        if update_event(calendar_id, creds, child["id"], end_time=cut):
+            metering.cut_event(ledger, child["id"], cut)
         return
-    delete_event_by_id(calendar_id, creds, child["id"])
+    if delete_event_by_id(calendar_id, creds, child["id"]):
+        metering.cut_event(ledger, child["id"], None)
 
 
 def cleanup_untracked_charging_events(
@@ -214,6 +281,7 @@ def cleanup_untracked_charging_events(
     creds: Credentials,
     plans_cache: PlansCache,
     now: datetime,
+    ledger: dict | None = None,
 ) -> int:
     """Löscht `#charging`-Events im Horizont, deren ID nicht im State getrackt ist.
 
@@ -240,6 +308,8 @@ def cleanup_untracked_charging_events(
             continue
         if delete_event_by_id(calendar_id, creds, eid):
             deleted += 1
+            if ledger is not None:
+                metering.forget_event(ledger, eid)
     if deleted:
         logging.info(f"🧹 {deleted} untracked #charging-Event(s) aufgeräumt.")
     return deleted
@@ -254,6 +324,7 @@ def sync_charge_plans(
     now: datetime,
     targets_by_id: dict | None = None,
     slot_minutes: int = 15,
+    ledger: dict | None = None,
 ) -> dict[str, dict]:
     """Synchronisiert berechnete Pläne mit dem Calendar. Liefert das neue
     `by_target`-Dict für den State (mit aktuellen child_event_ids).
@@ -265,9 +336,13 @@ def sync_charge_plans(
 
     Hash-Diffing: bei unverändertem Hash werden keine Calendar-API-Calls
     abgesetzt — abgesehen vom einmaligen Orphan-Scan vor der Iteration.
+
+    `ledger` (state.energy.events, nur mit Energiezähler): geplante Energie und
+    Kosten je Termin, für den Vergleich nach dem Ladeblock.
     """
     # Erst Orphans aufräumen — wenn state.json verloren ging, gibt es sonst Duplikate.
-    cleanup_untracked_charging_events(calendar_id, creds, plans_cache, now)
+    cleanup_untracked_charging_events(calendar_id, creds, plans_cache, now, ledger)
+    ledger = {} if ledger is None else ledger
 
     new_state: dict[str, dict] = {}
     seen_targets = {plan.target_event_id for plan in plans}
@@ -299,7 +374,7 @@ def sync_charge_plans(
             running = next((c for c in old_children if _continues_into(c, first, now)), None)
         for child in old_children:
             if child is not running:
-                _retire_child(calendar_id, creds, child, now, slot_minutes)
+                _retire_child(calendar_id, creds, child, now, slot_minutes, ledger)
 
         # Neue #charging-Events erstellen
         new_children: list[dict] = []
@@ -312,6 +387,10 @@ def sync_charge_plans(
                     calendar_id, creds, running["id"],
                     end_time=block.end, summary=title, description=description,
                 ):
+                    metering.extend_event(
+                        ledger, running["id"], calendar_id, block.start, block.end,
+                        block.expected_kwh, block.expected_cost_eur, now,
+                    )
                     new_children.append(
                         {"id": running["id"], "start": running["start"], "end": block.end.isoformat()}
                     )
@@ -331,6 +410,10 @@ def sync_charge_plans(
                 color_id=CHARGING_COLOR_ID,
             )
             if event_id:
+                metering.note_event(
+                    ledger, event_id, calendar_id, block.start, block.end,
+                    block.expected_kwh, block.expected_cost_eur,
+                )
                 new_children.append(
                     {"id": event_id, "start": block.start.isoformat(), "end": block.end.isoformat()}
                 )
@@ -369,7 +452,7 @@ def sync_charge_plans(
                 f"{len(old_children)} hängende #charging-Events auf."
             )
             for child in old_children:
-                _retire_child(calendar_id, creds, child, now, slot_minutes)
+                _retire_child(calendar_id, creds, child, now, slot_minutes, ledger)
 
     return new_state
 
@@ -380,6 +463,7 @@ def discard_charging_events_for_targets(
     plans_cache: PlansCache,
     now: datetime,
     slot_minutes: int = 15,
+    ledger: dict | None = None,
 ) -> dict[str, dict]:
     """Nimmt alle bekannten #charging-Children aus dem Plan (abgelaufene bleiben,
     laufende werden gekürzt, künftige gelöscht). Genutzt wenn keine Pläne mehr
@@ -390,5 +474,48 @@ def discard_charging_events_for_targets(
     """
     for target_state in plans_cache.by_target.values():
         for child in _children(target_state):
-            _retire_child(calendar_id, creds, child, now, slot_minutes)
+            _retire_child(calendar_id, creds, child, now, slot_minutes, ledger)
     return {}
+
+
+def finalize_charging_events(
+    creds: Credentials, energy: EnergyState, vehicle_name: str, now: datetime,
+) -> int:
+    """Schreibt nach Ende eines #charging-Termins die gemessene Energie und die
+    tatsächlichen Kosten in Titel und Beschreibung. Liefert die Anzahl.
+
+    Abgeschlossen wird erst, wenn der Zähler bis zum Terminende ausgewertet ist.
+    Verlängert ein späterer Plan den Termin (`extend_event`), wird er danach
+    erneut abgeschlossen. Fehlgeschlagene Patches wiederholt der nächste Lauf,
+    bis der Termin aus `state.energy.events` fällt (KEEP_EVENTS).
+    """
+    ledger = energy.events
+    metering.prune_events(ledger, now)
+    covered = metering.covered_until(energy)
+    if covered is None:
+        return 0
+    done = 0
+    for event_id, entry in ledger.items():
+        end = datetime.fromisoformat(entry["end"])
+        if end > covered or entry.get("finalized_end") == entry["end"]:
+            continue
+        start = datetime.fromisoformat(entry["start"])
+        slots = metering.measured(energy, start, end)
+        kwh = sum(s["kwh"] for _, s in slots)
+        unpriced = sum(s.get("unpriced_kwh", 0.0) for _, s in slots)
+        priced = kwh - unpriced
+        cost = sum(s["cost"] for _, s in slots) if priced >= 0.005 or kwh < 0.05 else None
+        if update_event(
+            entry["calendar_id"], creds, event_id, end_time=None,
+            summary=build_charged_event_title(vehicle_name, kwh, cost),
+            description=build_charged_event_description(entry, slots, kwh, cost, unpriced),
+        ):
+            entry["finalized_end"] = entry["end"]
+            done += 1
+            logging.info(
+                f"🧾 Ladeblock {to_local(start).strftime('%d.%m. %H:%M')}–{to_local(end).strftime('%H:%M')}: "
+                f"{kwh:.2f} kWh" + (f", {_euro(cost)}" if cost is not None else "")
+                + (f" (geschätzt {entry['planned_kwh']:.1f} kWh, ~{_euro(entry.get('planned_cost') or 0.0)})"
+                   if entry.get("planned_kwh") is not None else "")
+            )
+    return done

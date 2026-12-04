@@ -4,7 +4,8 @@ Der Tibber-Preis ist linear im Börsenpreis: Fixkosten (Netzentgelt, Steuern,
 Umlagen, Tibber-Aufschlag) plus MwSt-Faktor, im Oktober 2026 gemessen
 `0.199 + 1.19 × spot`. Diese Werte ändern sich (Netzentgelt zum Jahreswechsel,
 MwSt), deshalb werden `a` und `b` bei jedem Lauf per kleinster Quadrate aus
-allen Stunden bestimmt, für die es Tibber-Preis UND Prognose gibt.
+allen Viertelstunden bestimmt, für die es Tibber-Preis UND Prognose gibt
+(Stundenwerte der Wetter-Heuristik zählen für alle vier Viertelstunden).
 
 Für die Wetter-Heuristik (Open-Meteo) funktioniert dieselbe Formel als
 Niveau- und Spreizungs-Korrektur: dort liegt `b` typischerweise weit unter 1,
@@ -23,11 +24,13 @@ from datetime import datetime
 
 from dateutil import parser as date_parser
 
+from tibber_charge.prices.slots import expand_to_slots, slot_key, tibber_slot_prices
 from tibber_charge.prices.types import UnifiedPrice
 
 
-# Mindestzahl an Stunden mit Tibber- UND Prognosewert für einen neuen Fit.
-MIN_OVERLAP = 12
+# Mindestzahl an Viertelstunden mit Tibber- UND Prognosewert für einen neuen Fit
+# (= 12 Stunden, wie vor der Umstellung auf Viertelstunden).
+MIN_OVERLAP = 48
 # Plausibler Bereich für den Faktor b. Außerhalb (z.B. Ausreißer, falsche
 # Einheit) wird nur das Niveau verschoben (b = 1).
 _B_RANGE = (0.0, 3.0)
@@ -37,7 +40,7 @@ _B_RANGE = (0.0, 3.0)
 class PriceMapping:
     a: float            # €/kWh Fixanteil
     b: float            # Faktor auf den Prognose-Rohwert
-    samples: int        # Anzahl Vergleichsstunden des Fits
+    samples: int        # Anzahl Vergleichs-Viertelstunden des Fits (vor 2026-12-04: Stunden)
     source: str         # Prognose-Provider, für den der Fit gilt
     fitted_at: str      # ISO-Zeitpunkt des Fits
 
@@ -58,7 +61,8 @@ class PriceMapping:
 
 
 def hour_key(starts_at: str) -> str | None:
-    """Stundenschlüssel unabhängig von der ISO-Schreibweise (".000", Offset)."""
+    """Stundenschlüssel unabhängig von der ISO-Schreibweise (".000", Offset).
+    Nur noch für die Kalibrierung, die stündlich auswertet."""
     try:
         ts = date_parser.isoparse(starts_at)
     except (ValueError, TypeError):
@@ -71,22 +75,18 @@ def fit_mapping(
     forecast_prices: list[UnifiedPrice],
     now: datetime,
 ) -> PriceMapping | None:
-    """Fittet `tibber = a + b × raw` über alle überlappenden Stunden."""
+    """Fittet `tibber = a + b × raw` über alle überlappenden Viertelstunden."""
     if not forecast_prices:
         return None
-    tibber_by_hour: dict[str, float] = {}
-    for p in tibber_prices:
-        key = hour_key(p.get("startsAt", ""))
-        if key is not None and p.get("total") is not None:
-            tibber_by_hour[key] = float(p["total"])
+    tibber_by_slot = tibber_slot_prices(tibber_prices)
 
     xs: list[float] = []
     ys: list[float] = []
-    for up in forecast_prices:
-        key = hour_key(up.startsAt)
-        if key in tibber_by_hour:
+    for up in expand_to_slots(forecast_prices):
+        key = slot_key(up.startsAt)
+        if key in tibber_by_slot:
             xs.append(up.raw_total if up.raw_total is not None else up.total)
-            ys.append(tibber_by_hour[key])
+            ys.append(tibber_by_slot[key])
     if len(xs) < MIN_OVERLAP:
         return None
 
@@ -130,7 +130,7 @@ def apply_mapping(forecast_prices: list[UnifiedPrice], mapping: PriceMapping) ->
 
 
 def log_mapping(mapping: PriceMapping, fresh: bool) -> None:
-    herkunft = f"neu gelernt aus {mapping.samples} Vergleichsstunden" if fresh else f"gespeichert vom {mapping.fitted_at[:16]}"
+    herkunft = f"neu gelernt aus {mapping.samples} Vergleichs-Viertelstunden" if fresh else f"gespeichert vom {mapping.fitted_at[:16]}"
     logging.info(
         f"📐 Prognose-Umrechnung ({mapping.source}): Tibber-Preis = "
         f"{mapping.a*100:.1f} ct + {mapping.b:.2f} × Prognose ({herkunft})."

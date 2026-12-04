@@ -33,7 +33,7 @@ def _plan(target_id: str = "evt1") -> ChargePlan:
         start=NOW - timedelta(minutes=30), end=NOW + timedelta(minutes=30),
         expected_kwh=10.0, expected_cost_eur=3.0, price_eur_per_kwh=0.3,
         source="tibber", confidence=1.0,
-        hourly_prices=((NOW - timedelta(minutes=30), 0.3, "tibber"),),
+        slot_prices=((NOW - timedelta(minutes=30), 0.3, "tibber"),),
     )
     return ChargePlan(
         target_event_id=target_id, target_soc=80, deadline=NOW + timedelta(hours=5),

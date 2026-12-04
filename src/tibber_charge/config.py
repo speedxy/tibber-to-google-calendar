@@ -126,6 +126,11 @@ class HomeAssistantConfig:
     # Ersetzt den Steckerstatus des Fahrzeug-Providers, weil Tibber ihn teils
     # stundenlang verzögert meldet. Z.B. binary_sensor.keba_p30_plug.
     plug_entity_id: str | None = None
+    # Optionaler Energiezähler der Wallbox (sensor, kWh, fortlaufend, z.B.
+    # sensor.keba_p30_total_energy). Damit protokolliert das Skript die geladene
+    # Energie je Viertelstunde mit Tibber-Preis (charging_log.csv) und schreibt
+    # nach jedem Ladeblock die tatsächlichen Kosten in den #charging-Termin.
+    energy_entity_id: str | None = None
     # Optionale Erinnerung "Kabel vergessen": notify-Dienst (z.B.
     # notify.mobile_app_iphone) und Uhrzeit, ab der einmal pro Abend erinnert
     # wird, wenn bis zum nächsten Morgen geladen werden soll und die Wallbox
@@ -314,6 +319,7 @@ def load_config(base_dir: str) -> Config:
             charging_entity_id=str(ha_raw.get("charging_entity_id", "input_boolean.tibber_charging_active")),
             heartbeat_entity_id=str(hb_raw) if hb_raw else None,
             plug_entity_id=str(ha_raw["plug_entity_id"]) if ha_raw.get("plug_entity_id") else None,
+            energy_entity_id=str(ha_raw["energy_entity_id"]) if ha_raw.get("energy_entity_id") else None,
             notify_service=str(ha_raw["notify_service"]) if ha_raw.get("notify_service") else None,
             unplugged_reminder_time=_parse_hhmm(ha_raw.get("unplugged_reminder_time", "21:00")),
             timeout_seconds=float(ha_raw.get("timeout_seconds", 5.0)),

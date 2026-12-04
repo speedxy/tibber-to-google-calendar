@@ -24,14 +24,16 @@ def _payload(start: datetime, values: list[float]) -> dict:
 
 
 @responses.activate
-def test_viertelstunden_werden_zu_stundenmitteln():
+def test_viertelstunden_bleiben_viertelstunden():
+    # Tibber rechnet in Viertelstunden ab, deshalb kein Stundenmittel mehr.
     start = NOW + timedelta(days=2)
     responses.get(EPEX_PREDICTOR_URL, json=_payload(start, [0.10, 0.12, 0.14, 0.16, 0.20, 0.20, 0.20, 0.20]))
     prices = EpexPredictorForecastProvider().fetch(NOW)
 
-    assert len(prices) == 2
-    assert abs(prices[0].raw_total - 0.13) < 1e-9
-    assert abs(prices[1].raw_total - 0.20) < 1e-9
+    assert len(prices) == 8
+    assert [round(p.raw_total, 2) for p in prices[:4]] == [0.10, 0.12, 0.14, 0.16]
+    starts = [datetime.fromisoformat(p.startsAt) for p in prices]
+    assert all(b - a == timedelta(minutes=15) for a, b in zip(starts, starts[1:]))
     assert prices[0].source == "epex_predictor"
     assert prices[0].total > prices[0].raw_total   # Risikoaufschlag bei 2 Tagen Vorlauf
     assert prices[0].meta["region"] == "DE"
