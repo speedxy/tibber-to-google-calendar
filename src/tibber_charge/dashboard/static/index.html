@@ -182,7 +182,7 @@ details summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
       <span><i class="key-line" style="border-color:var(--s-tibber)"></i>Tibber (fest)</span>
       <span><i class="key-line" style="border-color:var(--s-forecast)"></i>Prognose</span>
       <span><i class="key-line" style="border-color:var(--s-estimate)"></i>Schätzung aus Verlauf</span>
-      <span><i class="key-rect" style="background:var(--s-forecast);opacity:.3"></i>Risikoaufschlag (gestrichelt: erwarteter Preis)</span>
+      <span><i class="key-rect" style="background:var(--s-forecast);opacity:.25"></i>Risikoaufschlag (schwache Linie: Preis für die Planung)</span>
       <span><i class="key-rect" style="background:var(--s-forecast)"></i>Günstige Phase (★ kräftig)</span>
       <span><i class="key-rect" style="background:var(--charge)"></i>Geplantes Laden</span>
       <span><i class="key-rect" style="background:var(--block)"></i>Gesperrt (#nocharge / #noauto)</span>
@@ -403,6 +403,11 @@ function renderTiles({ prices, blocks }, now) {
   }
 }
 
+// Prognose/Schätzung: angezeigt wird der erwartete Preis, der Risikoaufschlag
+// (mit dem der Planer rechnet) erscheint nur als schwache Linie darüber.
+const premium = (p) => p.kind !== "tibber" && p.raw_total != null && p.total - p.raw_total > 0.0005;
+const shown = (p) => premium(p) ? p.raw_total : p.total;
+
 function renderChart({ prices, blocks, periods }, now) {
   const host = document.getElementById("chart");
   const tip = document.getElementById("tip");
@@ -424,8 +429,7 @@ function renderChart({ prices, blocks, periods }, now) {
   const visible = prices.filter((x) => +x.t + SLOT_MS > +start && x.t < end);
   if (!visible.length) return;
 
-  const premium = (p) => p.kind !== "tibber" && p.raw_total != null && p.total - p.raw_total > 0.0005;
-  let lo = Math.min(...visible.map((x) => premium(x) ? x.raw_total : x.total));
+  let lo = Math.min(...visible.map(shown));
   let hi = Math.max(...visible.map((x) => x.total));
   // Linie, keine Balken: die Achse darf über 0 beginnen, sonst wird die Kurve flach.
   lo = lo < 0.05 ? Math.min(0, Math.floor(lo * 20) / 20) : Math.floor((lo - 0.02) * 20) / 20;
@@ -519,7 +523,7 @@ function renderChart({ prices, blocks, periods }, now) {
     const closeRun = () => { if (runStart !== null) area += `L${prevEnd},${base}L${runStart},${base}Z`; runStart = null; };
     for (const p of visible) {
       if (p.kind !== k) { closeRun(); prevEnd = null; continue; }
-      const xs = x(Math.max(+p.t, +start)), xe = x(Math.min(+p.t + SLOT_MS, +end)), yy = y(p.total);
+      const xs = x(Math.max(+p.t, +start)), xe = x(Math.min(+p.t + SLOT_MS, +end)), yy = y(shown(p));
       if (prevEnd !== null && Math.abs(prevEnd - xs) < 0.5) {
         d += `L${xs},${yy}L${xe},${yy}`;
         area += `L${xs},${yy}L${xe},${yy}`;
@@ -533,19 +537,19 @@ function renderChart({ prices, blocks, periods }, now) {
     }
     closeRun();
     if (area) svg.append(svgEl("path", { d: area, fill: `url(#fill-${k})`, stroke: "none" }));
-    // Risikoaufschlag: Band zwischen erwartetem Preis (gestrichelt) und Planungspreis (Linie)
-    let band = "", rawLine = "", prevRaw = null;
+    // Risikoaufschlag: Band zwischen erwartetem Preis (Hauptlinie) und Planungspreis (schwache Linie)
+    let band = "", planLine = "", prevPlan = null;
     for (const p of visible) {
-      if (p.kind !== k || !premium(p)) { prevRaw = null; continue; }
+      if (p.kind !== k || !premium(p)) { prevPlan = null; continue; }
       const xs = x(Math.max(+p.t, +start)), xe = x(Math.min(+p.t + SLOT_MS, +end));
       const yt = y(p.total), yr = y(p.raw_total);
       band += `M${xs},${yt}H${xe}V${yr}H${xs}Z`;
-      rawLine += (prevRaw !== null && Math.abs(prevRaw - xs) < 0.5) ? `L${xs},${yr}L${xe},${yr}` : `M${xs},${yr}L${xe},${yr}`;
-      prevRaw = xe;
+      planLine += (prevPlan !== null && Math.abs(prevPlan - xs) < 0.5) ? `L${xs},${yt}L${xe},${yt}` : `M${xs},${yt}L${xe},${yt}`;
+      prevPlan = xe;
     }
-    if (band) svg.append(svgEl("path", { d: band, fill: `var(--s-${k})`, opacity: 0.18, stroke: "none" }));
-    if (rawLine) svg.append(svgEl("path", { d: rawLine, fill: "none", stroke: `var(--s-${k})`, "stroke-width": 1,
-      "stroke-dasharray": "3 3", opacity: 0.9 }));
+    if (band) svg.append(svgEl("path", { d: band, fill: `var(--s-${k})`, opacity: 0.12, stroke: "none" }));
+    if (planLine) svg.append(svgEl("path", { d: planLine, fill: "none", stroke: `var(--s-${k})`, "stroke-width": 1.25,
+      opacity: 0.4, "stroke-linejoin": "round" }));
     if (d) svg.append(svgEl("path", { d, fill: "none", stroke: `var(--s-${k})`, "stroke-width": 2,
       "stroke-linejoin": "round" }));
   }
@@ -570,16 +574,16 @@ function renderChart({ prices, blocks, periods }, now) {
     if (!p) return hide();
     const cx = x(+p.t + SLOT_MS / 2);
     cross.setAttribute("x1", cx); cross.setAttribute("x2", cx); cross.setAttribute("visibility", "visible");
-    dot.setAttribute("cx", cx); dot.setAttribute("cy", y(p.total));
+    dot.setAttribute("cx", cx); dot.setAttribute("cy", y(shown(p)));
     dot.setAttribute("fill", `var(--s-${p.kind})`); dot.setAttribute("visibility", "visible");
     const charging = blocks.find((b) => b.s <= p.t && p.t < b.e);
     const blocked = periods.find((b) => b.s <= p.t && p.t < b.e);
     const lines = [
-      el("div", {}, el("strong", {}, ct(p.total, 1)), " ", el("span", { class: "muted" }, KIND_LABEL[p.kind])),
+      el("div", {}, el("strong", {}, ct(shown(p), 1)), " ", el("span", { class: "muted" }, KIND_LABEL[p.kind])),
       el("div", { class: "muted" }, `${fDay(p.t)} ${fTime(p.t)}–${fTime(new Date(+p.t + SLOT_MS))}`),
     ];
     if (premium(p)) {
-      lines.push(el("div", { class: "muted" }, `erwartet ${ct(p.raw_total, 1)} + ${ct(p.total - p.raw_total, 1)} Risikoaufschlag`));
+      lines.push(el("div", { class: "muted" }, `Planung rechnet mit ${ct(p.total, 1)} (+${ct(p.total - p.raw_total, 1)} Risikoaufschlag)`));
     }
     if (charging) lines.push(el("div", {}, `Laden geplant (${charging.plan.summary || "Ladeziel"})`));
     const phase = phases.find((q) => q.s <= p.t && p.t < q.e);
@@ -592,7 +596,7 @@ function renderChart({ prices, blocks, periods }, now) {
     const tw = tip.offsetWidth;
     tip.style.left = `${Math.min(Math.max(0, left + 12), hostR.width - tw)}px`;
     if (left + 12 + tw > hostR.width) tip.style.left = `${Math.max(0, left - tw - 12)}px`;
-    tip.style.top = `${(y(p.total) / H) * r.height - 10}px`;
+    tip.style.top = `${(y(shown(p)) / H) * r.height - 10}px`;
   };
   const hide = () => {
     tip.style.display = "none";
@@ -730,7 +734,7 @@ function renderPriceTable({ prices }, now) {
   const tb = el("tbody");
   for (const p of prices.filter((q) => +q.t + SLOT_MS > +now)) {
     tb.append(el("tr", {}, el("td", {}, `${fDay(p.t)} ${fTime(p.t)}`),
-      el("td", { class: "num" }, ct(p.total)), el("td", {}, KIND_LABEL[p.kind])));
+      el("td", { class: "num" }, ct(shown(p))), el("td", {}, KIND_LABEL[p.kind])));
   }
   table.append(tb);
 }
