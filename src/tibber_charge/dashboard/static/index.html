@@ -64,6 +64,8 @@ h3 { font-size: 14px; margin: 16px 0 8px; font-weight: 650; }
 .action-form h3 { margin: 8px 0 0; }
 .action-form label { display: flex; flex-direction: column; gap: 3px; font-size: 13px; color: var(--text-2); }
 .action-form .field { display: flex; align-items: center; gap: 6px; color: var(--text); }
+.pair { display: flex; flex-direction: column; gap: 8px; }
+.form-tabs { display: none; }
 input { font: inherit; padding: 6px 8px; border: 1px solid var(--axis); border-radius: 6px; background: var(--surface); color: var(--text); }
 input[type=number] { width: 80px; }
 button.primary, .action-form button {
@@ -147,6 +149,17 @@ details summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
   .toolbar .chart-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .toolbar { justify-content: flex-end; margin-bottom: 4px; }
   .legend { font-size: 12px; gap: 2px 12px; }
+  /* Laden steuern: ein Formular zur Zeit, von/bis nebeneinander */
+  .form-tabs { display: flex; width: 100%; margin-bottom: 10px; }
+  .form-tabs button { flex: 1; padding: 6px 4px; }
+  .action-form:not(.active) { display: none; }
+  .action-form h3 { display: none; }
+  .action-form { gap: 6px; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .pair label { min-width: 0; }
+  .pair input[type=datetime-local] { width: 100%; min-width: 0; }
+  .action-form p.small { font-size: 12px; margin: 0; }
+  .action-form button[type=submit] { align-self: stretch; }
 }
 </style>
 </head>
@@ -207,27 +220,38 @@ details summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
 
   <section class="card" aria-labelledby="h-actions" id="actions-card">
     <h2 id="h-actions">Laden steuern</h2>
-    <p class="muted small">Legt Termine im Kalender an, die Planung rechnet danach sofort neu. Im Diagramm lässt sich ein Zeitraum mit der Maus aufziehen.</p>
+    <p class="muted small">Legt Termine im Kalender an, die Planung rechnet danach sofort neu.<span class="hide-narrow"> Im Diagramm lässt sich ein Zeitraum mit der Maus aufziehen.</span></p>
     <div id="action-msg" class="small" role="status" aria-live="polite"></div>
+    <div class="seg form-tabs" role="tablist" aria-label="Aktion">
+      <button type="button" role="tab" data-form="f-charge" aria-pressed="true">Laden bis</button>
+      <button type="button" role="tab" data-form="f-nocharge" aria-pressed="false">Nicht laden</button>
+      <button type="button" role="tab" data-form="f-noauto" aria-pressed="false" title="Auto-Planung aus">Pause</button>
+    </div>
     <div class="forms">
-      <form id="f-charge" class="action-form">
+      <form id="f-charge" class="action-form active">
         <h3>Laden bis</h3>
-        <label>Akkustand <span class="field"><input name="soc" type="number" min="1" max="100" value="80" required> %</span></label>
-        <label>bis <input name="deadline" type="datetime-local" required></label>
+        <div class="pair">
+          <label>Akkustand <span class="field"><input name="soc" type="number" min="1" max="100" value="80" required> %</span></label>
+          <label>bis <input name="deadline" type="datetime-local" required></label>
+        </div>
         <button type="submit">Ladeziel anlegen</button>
         <p class="muted small">Lädt bis dahin zu den günstigsten Preisen auf den Akkustand.</p>
       </form>
       <form id="f-nocharge" class="action-form" data-type="nocharge">
         <h3>Nicht laden</h3>
-        <label>von <input name="start" type="datetime-local" required></label>
-        <label>bis <input name="end" type="datetime-local" required></label>
+        <div class="pair">
+          <label>von <input name="start" type="datetime-local" required></label>
+          <label>bis <input name="end" type="datetime-local" required></label>
+        </div>
         <button type="submit">Sperrzeit anlegen</button>
         <p class="muted small">In dieser Zeit wird gar nicht geladen.</p>
       </form>
       <form id="f-noauto" class="action-form" data-type="noauto">
         <h3>Auto-Planung aus</h3>
-        <label>von <input name="start" type="datetime-local" required></label>
-        <label>bis <input name="end" type="datetime-local" required></label>
+        <div class="pair">
+          <label>von <input name="start" type="datetime-local" required></label>
+          <label>bis <input name="end" type="datetime-local" required></label>
+        </div>
         <button type="submit">Pause anlegen</button>
         <p class="muted small">Nur Ladeziele laden, kein Auffüllen (z. B. Urlaub). Außergewöhnlich günstige Preise bleiben frei.</p>
       </form>
@@ -282,7 +306,7 @@ window.fetch = async (...args) => {
 };
 
 let range = window.matchMedia("(max-width: 560px)").matches ? "48" : "168";
-document.querySelectorAll(".seg button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.range === range)));
+document.querySelectorAll(".seg button[data-range]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.range === range)));
 let tz = "Europe/Berlin";
 
 const el = (tag, attrs = {}, ...children) => {
@@ -767,8 +791,15 @@ function setSelection(s, e) {
   if (data) render();
 }
 
+function showForm(id) {
+  document.querySelectorAll(".action-form").forEach((f) => f.classList.toggle("active", f.id === id));
+  document.querySelectorAll(".form-tabs button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.form === id)));
+}
+document.querySelectorAll(".form-tabs button").forEach((b) => b.addEventListener("click", () => showForm(b.dataset.form)));
+
 function prefill(type, s, e) {
   const form = document.getElementById(`f-${type}`);
+  showForm(form.id);
   if (type === "charge") {
     form.deadline.value = toLocalInput(e);
     form.soc.focus();
@@ -1060,9 +1091,9 @@ function bandChart(host, items) {
   attachTip(host, svg, W, items, (it) => { dot.setAttribute("cx", it.x); dot.setAttribute("cy", it.y); dot.setAttribute("visibility", "visible"); return [it.x, it.y]; });
 }
 
-document.querySelectorAll(".seg button").forEach((btn) => btn.addEventListener("click", () => {
+document.querySelectorAll(".seg button[data-range]").forEach((btn) => btn.addEventListener("click", () => {
   range = btn.dataset.range;
-  document.querySelectorAll(".seg button").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+  document.querySelectorAll(".seg button[data-range]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
   if (data) render();
 }));
 let resizeTimer;
