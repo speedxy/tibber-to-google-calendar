@@ -144,6 +144,21 @@ def test_passwortschutz(dashboard):
     assert _get(url + "/api/snapshot", password="geheim")[0] == 200
 
 
+def test_icons_und_manifest_ohne_passwort(dashboard):
+    start, _ = dashboard
+    url = start(password="geheim")
+    for path in ("/apple-touch-icon.png", "/icon-192.png", "/icon-512.png", "/icon.svg",
+                 "/favicon.ico", "/manifest.webmanifest"):
+        status, body = _get(url + path)
+        assert status == 200 and body
+    manifest = json.loads(_get(url + "/manifest.webmanifest")[1])
+    for icon in manifest["icons"]:
+        assert _get(url + icon["src"])[0] == 200
+    with pytest.raises(urllib.error.HTTPError) as err:
+        _get(url + "/")
+    assert err.value.code == 401
+
+
 def test_config_default_ohne_block():
     assert DashboardConfig().port == 8130
 

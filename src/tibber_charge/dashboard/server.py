@@ -33,6 +33,18 @@ _STATIC = {
     "/index.html": ("index.html", "text/html; charset=utf-8"),
 }
 
+# Icons und Manifest ohne Passwort: Browser holen sie teils ohne Anmeldedaten
+# (Manifest, apple-touch-icon), und sie verraten nichts.
+_PUBLIC = {
+    "/icon.svg": ("icon.svg", "image/svg+xml"),
+    "/favicon.ico": ("icon-192.png", "image/png"),
+    "/icon-192.png": ("icon-192.png", "image/png"),
+    "/icon-512.png": ("icon-512.png", "image/png"),
+    "/apple-touch-icon.png": ("icon-180.png", "image/png"),
+    "/apple-touch-icon-precomposed.png": ("icon-180.png", "image/png"),
+    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+}
+
 
 def _password_ok(header: str | None, password: str) -> bool:
     """Basic Auth: Benutzername egal, nur das Passwort zählt."""
@@ -61,11 +73,11 @@ def make_handler(base_dir: str, password: str | None, calendar_id: str | None = 
         def log_message(self, fmt, *args):  # noqa: D401 — leise, nur bei DEBUG
             logging.debug("%s - %s", self.address_string(), fmt % args)
 
-        def _send(self, status: int, body: bytes, content_type: str) -> None:
+        def _send(self, status: int, body: bytes, content_type: str, cache: str = "no-store") -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", cache)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header(
@@ -87,9 +99,14 @@ def make_handler(base_dir: str, password: str | None, calendar_id: str | None = 
             return False
 
         def do_GET(self):  # noqa: N802
+            path = self.path.split("?", 1)[0]
+            if path in _PUBLIC:
+                name, content_type = _PUBLIC[path]
+                with open(os.path.join(STATIC_DIR, name), "rb") as f:
+                    self._send(HTTPStatus.OK, f.read(), content_type, cache="max-age=86400")
+                return
             if not self._authorized():
                 return
-            path = self.path.split("?", 1)[0]
             if path in _STATIC:
                 name, content_type = _STATIC[path]
                 with open(os.path.join(STATIC_DIR, name), "rb") as f:
