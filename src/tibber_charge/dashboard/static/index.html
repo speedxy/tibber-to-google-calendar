@@ -583,7 +583,8 @@ function renderChart({ prices, blocks, periods }, now) {
       el("div", { class: "muted" }, `${fDay(p.t)} ${fTime(p.t)}–${fTime(new Date(+p.t + SLOT_MS))}`),
     ];
     if (premium(p)) {
-      lines.push(el("div", { class: "muted" }, `Planung rechnet mit ${ct(p.total, 1)} (+${ct(p.total - p.raw_total, 1)} Risikoaufschlag)`));
+      lines.push(el("div", { class: "muted" }, `Planung rechnet mit ${ct(p.total, 1)}`),
+                 el("div", { class: "muted" }, `(+${ct(p.total - p.raw_total, 1)} Risikoaufschlag)`));
     }
     if (charging) lines.push(el("div", {}, `Laden geplant (${charging.plan.summary || "Ladeziel"})`));
     const phase = phases.find((q) => q.s <= p.t && p.t < q.e);
