@@ -46,3 +46,4 @@ price_archive.csv
 # Im Dashboard angelegte Termine
 dashboard_actions.json
 dashboard_actions.json.tmp.*
+dashboard_secret

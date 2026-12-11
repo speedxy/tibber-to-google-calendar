@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laden – Anmelden</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="apple-mobile-web-app-title" content="Laden">
+<meta name="theme-color" content="#2b7fe0">
+<style>
+:root { color-scheme: light; --page: #f9f9f9; --surface: #fff; --text: #191919; --text-2: #666; --border: rgba(11,11,11,0.10); --axis: #c2c2c2; --critical: #dc3c3d; }
+@media (prefers-color-scheme: dark) {
+  :root { color-scheme: dark; --page: #0b0b0b; --surface: #191919; --text: #efefef; --text-2: #9c9c9c; --border: rgba(255,255,255,0.10); --axis: #474747; --critical: #ff6b6b; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--page); color: var(--text);
+  font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; padding: 16px; }
+form { width: 100%; max-width: 320px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+  padding: 24px 20px; display: flex; flex-direction: column; gap: 12px; text-align: center; }
+img { width: 64px; height: 64px; border-radius: 15px; margin: 0 auto; }
+h1 { font-size: 20px; margin: 4px 0 0; }
+p { margin: 0; color: var(--text-2); font-size: 14px; }
+.error { color: var(--critical); font-weight: 500; }
+input { font: inherit; padding: 10px 12px; border: 1px solid var(--axis); border-radius: 8px; background: var(--page); color: var(--text); }
+button { font: inherit; font-weight: 600; padding: 10px 12px; border: 0; border-radius: 8px; background: var(--text); color: var(--surface); cursor: pointer; }
+</style>
+</head>
+<body>
+<form method="post" action="/login">
+  <img src="/apple-touch-icon.png" alt="">
+  <h1>Laden</h1>
+  <p>Einmal anmelden, dann bleibt dieses Gerät ein Jahr angemeldet.</p>
+  <!--FEHLER-->
+  <input type="hidden" name="username" value="laden" autocomplete="username">
+  <input type="password" name="password" placeholder="Passwort" aria-label="Passwort" autocomplete="current-password" required autofocus>
+  <button type="submit">Anmelden</button>
+</form>
+</body>
+</html>

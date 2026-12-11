@@ -154,9 +154,92 @@ def test_icons_und_manifest_ohne_passwort(dashboard):
     manifest = json.loads(_get(url + "/manifest.webmanifest")[1])
     for icon in manifest["icons"]:
         assert _get(url + icon["src"])[0] == 200
-    with pytest.raises(urllib.error.HTTPError) as err:
-        _get(url + "/")
-    assert err.value.code == 401
+    status, _, headers = _raw(url, "GET", "/")
+    assert status == 303 and headers["Location"] == "/login"
+
+
+def _raw(url, method, path, body=None, headers=None):
+    """Anfrage ohne Weiterleitung, liefert (Status, Body, Header)."""
+    import http.client
+    host, port = url.removeprefix("http://").split(":")
+    conn = http.client.HTTPConnection(host, int(port), timeout=5)
+    conn.request(method, path, body=body, headers=headers or {})
+    res = conn.getresponse()
+    data = res.read()
+    conn.close()
+    return res.status, data, res.headers
+
+
+def _login(url, password):
+    return _raw(url, "POST", "/login", body=f"password={password}",
+                headers={"Content-Type": "application/x-www-form-urlencoded"})
+
+
+def test_anmeldung_setzt_cookie_fuer_ein_jahr(dashboard):
+    start, base = dashboard
+    (base / "dashboard.json").write_text('{"version": 1}')
+    url = start(password="geheim")
+    status, body, _ = _raw(url, "GET", "/login")
+    assert status == 200 and b'type="password"' in body
+
+    status, _, headers = _login(url, "geheim")
+    assert status == 303 and headers["Location"] == "/"
+    cookie = headers["Set-Cookie"]
+    assert "HttpOnly" in cookie and f"Max-Age={365 * 86400}" in cookie
+    token = cookie.split(";")[0]
+    status, body, _ = _raw(url, "GET", "/api/snapshot", headers={"Cookie": token})
+    assert (status, body) == (200, b'{"version": 1}')
+    assert _raw(url, "GET", "/", headers={"Cookie": token})[0] == 200
+    # Geheimnis liegt nur für den Besitzer lesbar im base_dir
+    assert (base / "dashboard_secret").stat().st_mode & 0o077 == 0
+
+
+def test_anmeldung_falsches_passwort_und_bremse(dashboard):
+    start, _ = dashboard
+    url = start(password="geheim")
+    status, body, headers = _login(url, "falsch")
+    assert status == 401 and "Passwort falsch".encode() in body and "Set-Cookie" not in headers
+    for _ in range(server.MAX_FAILURES - 1):
+        _login(url, "falsch")
+    # gesperrt, auch mit richtigem Passwort
+    status, body, _ = _login(url, "geheim")
+    assert status == 429 and b"warten" in body
+
+
+def test_session_cookie_pruefung():
+    secret = b"x" * 64
+    now = 1_800_000_000
+    token = server.make_session(secret, "geheim", now)
+    assert server.session_ok(token, secret, "geheim", now + 300 * 86400)
+    assert not server.session_ok(token, secret, "geheim", now + 366 * 86400)   # abgelaufen
+    assert not server.session_ok(token, secret, "neu", now)                    # Passwort geändert
+    assert not server.session_ok(token, b"y" * 64, "geheim", now)              # Geheimnis neu
+    assert not server.session_ok(token[:-1] + "0", secret, "geheim", now)
+    assert not server.session_ok("kaputt", secret, "geheim", now)
+    assert not server.session_ok(None, secret, "geheim", now)
+
+
+def test_ohne_anmeldung_api_401_ohne_browserfenster(dashboard):
+    start, _ = dashboard
+    url = start(password="geheim")
+    status, body, headers = _raw(url, "GET", "/api/snapshot")
+    assert status == 401 and "WWW-Authenticate" not in headers
+    assert json.loads(body)["login"] == "/login"
+
+
+def test_abmelden_loescht_cookie(dashboard):
+    start, _ = dashboard
+    url = start(password="geheim")
+    status, _, headers = _raw(url, "GET", "/logout")
+    assert status == 303 and headers["Location"] == "/login"
+    assert "Max-Age=0" in headers["Set-Cookie"]
+
+
+def test_ohne_passwort_keine_anmeldeseite(dashboard):
+    start, _ = dashboard
+    url = start()
+    status, _, headers = _raw(url, "GET", "/login")
+    assert status == 303 and headers["Location"] == "/"
 
 
 def test_config_default_ohne_block():
