@@ -67,5 +67,10 @@
         "notify_service": "notify.mobile_app_dein_handy",
         "unplugged_reminder_time": "21:00",
         "timeout_seconds": 5.0
+    },
+    "DASHBOARD": {
+        "host": "0.0.0.0",
+        "port": 8130,
+        "password": ""
     }
 }

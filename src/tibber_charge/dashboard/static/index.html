@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laden – Strompreise und Ladeplan</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9;
+  --surface: #ffffff;
+  --text: #191919;
+  --text-2: #666666;
+  --grid: #e7e7e7;
+  --axis: #c2c2c2;
+  --border: rgba(11,11,11,0.10);
+  --s-tibber: #257de0;
+  --s-forecast: #f47230;
+  --s-estimate: #00b894;
+  --charge: #191919;
+  --block: #9c9c9c;
+  --good: #006c10;
+  --critical: #dc3c3d;
+  --warning-bg: #fff4d6;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b;
+    --surface: #191919;
+    --text: #efefef;
+    --text-2: #9c9c9c;
+    --grid: #303030;
+    --axis: #474747;
+    --border: rgba(255,255,255,0.10);
+    --s-tibber: #338ced;
+    --s-forecast: #e76624;
+    --s-estimate: #00a888;
+    --charge: #efefef;
+    --block: #666666;
+    --good: #53c556;
+    --warning-bg: #3a2f10;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--page); color: var(--text);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+main { max-width: 1180px; margin: 0 auto; padding: 20px 16px 48px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin-bottom: 16px; }
+h1 { font-size: 22px; margin: 0; font-weight: 650; }
+h2 { font-size: 16px; margin: 0 0 12px; font-weight: 650; }
+.muted { color: var(--text-2); }
+.small { font-size: 13px; }
+.card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+  padding: 16px; margin-bottom: 16px;
+}
+.notice { background: var(--warning-bg); border-radius: 8px; padding: 8px 12px; margin-bottom: 16px; }
+.notice:empty { display: none; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.tile { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.tile .label { font-size: 13px; color: var(--text-2); }
+.tile .value { font-size: 24px; font-weight: 650; margin: 2px 0; }
+.tile .sub { font-size: 13px; color: var(--text-2); }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.seg button {
+  font: inherit; font-size: 13px; padding: 4px 12px; border: 0; background: transparent;
+  color: var(--text-2); cursor: pointer;
+}
+.seg button[aria-pressed="true"] { background: var(--text); color: var(--surface); }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--text-2); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.key-line { width: 16px; height: 0; border-top: 2px solid; display: inline-block; }
+.key-rect { width: 12px; height: 10px; border-radius: 2px; display: inline-block; }
+#chart { position: relative; }
+#chart svg { display: block; width: 100%; height: auto; touch-action: pan-y; }
+.tooltip {
+  position: absolute; pointer-events: none; background: var(--surface); color: var(--text);
+  border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 13px;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.12); white-space: nowrap; display: none; z-index: 2;
+}
+.tooltip strong { font-size: 15px; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--grid); vertical-align: top; }
+th { font-weight: 600; color: var(--text-2); font-size: 13px; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+tr.best td:first-child::before { content: "★ "; }
+.badge { font-size: 12px; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--border); color: var(--text-2); white-space: nowrap; }
+.badge::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; background: currentColor; vertical-align: 0; }
+.badge.tibber::before { background: var(--s-tibber); }
+.badge.forecast::before { background: var(--s-forecast); }
+.badge.estimate::before { background: var(--s-estimate); }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+@media (max-width: 860px) { .cols { grid-template-columns: 1fr; } }
+.plan { padding: 10px 0; border-bottom: 1px solid var(--grid); }
+.plan:last-child { border-bottom: 0; }
+.plan ul { margin: 6px 0 0; padding-left: 18px; }
+.warn { color: var(--critical); }
+details summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
+.nowrap { white-space: nowrap; }
+.scroll { max-height: 420px; overflow: auto; }
+@media (max-width: 560px) {
+  .hide-narrow { display: none; }
+  th, td { padding: 6px 4px; }
+  .tiles { grid-template-columns: 1fr 1fr; }
+  .tile .value { font-size: 20px; }
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Laden</h1>
+    <span id="stand" class="muted small"></span>
+  </header>
+  <div id="notice" class="notice" role="status"></div>
+
+  <section class="tiles" id="tiles" aria-label="Status"></section>
+
+  <section class="card" aria-labelledby="h-chart">
+    <div class="toolbar">
+      <h2 id="h-chart" style="margin:0">Strompreis und Ladeplan</h2>
+      <div class="seg" role="group" aria-label="Zeitraum">
+        <button type="button" data-range="48" aria-pressed="false">48 h</button>
+        <button type="button" data-range="168" aria-pressed="true">7 Tage</button>
+        <button type="button" data-range="all" aria-pressed="false">Alles</button>
+      </div>
+    </div>
+    <div class="legend" aria-hidden="true">
+      <span><i class="key-line" style="border-color:var(--s-tibber)"></i>Tibber (fest)</span>
+      <span><i class="key-line" style="border-color:var(--s-forecast)"></i>Prognose</span>
+      <span><i class="key-line" style="border-color:var(--s-estimate)"></i>Schätzung aus Verlauf</span>
+      <span><i class="key-rect" style="background:var(--s-forecast)"></i>Günstige Phase (★ kräftig)</span>
+      <span><i class="key-rect" style="background:var(--charge)"></i>Geplantes Laden</span>
+      <span><i class="key-rect" style="background:var(--block)"></i>Gesperrt (#nocharge / #noauto)</span>
+    </div>
+    <div id="chart"><div class="tooltip" id="tip"></div></div>
+    <details>
+      <summary>Preise als Tabelle</summary>
+      <div class="scroll"><table id="price-table"></table></div>
+    </details>
+  </section>
+
+  <div class="cols">
+    <section class="card" aria-labelledby="h-phases">
+      <h2 id="h-phases">Günstige Phasen</h2>
+      <p class="muted small" id="phases-note"></p>
+      <table id="phases"></table>
+    </section>
+    <section class="card" aria-labelledby="h-plans">
+      <h2 id="h-plans">Ladeziele und Plan</h2>
+      <div id="plans"></div>
+    </section>
+  </div>
+</main>
+
+<script>
+"use strict";
+const SOURCE_LABEL = { tibber: "Tibber", price_history: "Schätzung" };
+const kind = (src) => src === "tibber" ? "tibber" : (src === "price_history" ? "estimate" : "forecast");
+const KIND_LABEL = { tibber: "Tibber", forecast: "Prognose", estimate: "Schätzung" };
+const SLOT_MS = 15 * 60 * 1000;
+let data = null;
+let range = "168";
+let tz = "Europe/Berlin";
+
+const el = (tag, attrs = {}, ...children) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") n.className = v; else n.setAttribute(k, v);
+  }
+  for (const c of children) n.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return n;
+};
+const svgEl = (tag, attrs = {}) => {
+  const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  return n;
+};
+const fmt = (opts) => new Intl.DateTimeFormat("de-DE", { timeZone: tz, ...opts });
+const fTime = (d) => fmt({ hour: "2-digit", minute: "2-digit" }).format(d);
+const fDay = (d) => fmt({ weekday: "short", day: "2-digit", month: "2-digit" }).format(d);
+const fDayTime = (d) => `${fDay(d)} ${fTime(d)}`;
+const fWeekday = (d) => fmt({ weekday: "short" }).format(d);
+// Ende eines Zeitraums: Uhrzeit, bei anderem Tag mit Wochentag
+const fEnd = (s, e) => dayKey(s) === dayKey(new Date(+e - 1)) ? fTime(e) : `${fWeekday(e)} ${fTime(e)}`;
+const ct = (eur, digits = 1) => `${(eur * 100).toLocaleString("de-DE", { minimumFractionDigits: digits, maximumFractionDigits: digits })} ct`;
+const euro = (v) => v.toLocaleString("de-DE", { style: "currency", currency: "EUR" });
+const kwh = (v) => `${v.toLocaleString("de-DE", { maximumFractionDigits: 1 })} kWh`;
+const dayKey = (d) => fmt({ year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+function relative(d, now) {
+  const mins = Math.round((d - now) / 60000);
+  if (mins <= 0) return "läuft";
+  if (mins < 60) return `in ${mins} min`;
+  const h = mins / 60;
+  if (h < 48) return `in ${Math.round(h)} h`;
+  return `in ${Math.round(h / 24)} Tagen`;
+}
+
+async function load() {
+  try {
+    const res = await fetch("api/snapshot", { cache: "no-store" });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || res.statusText);
+    data = body;
+    tz = data.timezone || tz;
+    render();
+  } catch (e) {
+    document.getElementById("notice").textContent = `Daten nicht lesbar: ${e.message}`;
+  }
+}
+
+function prepared() {
+  const prices = data.prices.map((p) => ({ ...p, t: new Date(p.start), kind: kind(p.source) }))
+    .sort((a, b) => a.t - b.t);
+  const blocks = data.plans.flatMap((plan) => plan.blocks.map((b) => ({
+    ...b, s: new Date(b.start), e: new Date(b.end), plan,
+  })));
+  const periods = [];
+  for (const [name, list] of Object.entries(data.periods || {})) {
+    if (name === "auto") continue;
+    for (const [s, e] of list) periods.push({ name, s: new Date(s), e: new Date(e) });
+  }
+  return { prices, blocks, periods };
+}
+
+function render() {
+  const now = new Date();
+  const generated = new Date(data.generated_at);
+  const age = (now - generated) / 60000;
+  document.getElementById("stand").textContent =
+    `Stand ${fDayTime(generated)}${data.replanned ? "" : " · Kalender nicht lesbar, letzter Plan"}`;
+  const notes = [];
+  if (age > 35) notes.push(`Die Daten sind ${Math.round(age)} Minuten alt. Läuft der Cron-Job?`);
+  if (data.tibber && data.tibber.last_error) notes.push(`Tibber: ${data.tibber.last_error}`);
+  document.getElementById("notice").textContent = notes.join(" ");
+
+  const p = prepared();
+  renderTiles(p, now);
+  renderChart(p, now);
+  renderPhases(now);
+  renderPlans(now);
+  renderPriceTable(p, now);
+}
+
+function tile(label, value, sub) {
+  return el("div", { class: "tile" },
+    el("div", { class: "label" }, label),
+    el("div", { class: "value" }, value),
+    el("div", { class: "sub" }, sub || ""));
+}
+
+function renderTiles({ prices, blocks }, now) {
+  const box = document.getElementById("tiles");
+  box.replaceChildren();
+  const v = data.vehicle;
+  if (v) {
+    const range = v.range_km ? ` · ${Math.round(v.range_km)} km` : "";
+    box.append(tile(v.vehicle_name || "Auto", v.soc != null ? `${v.soc} %` : "–", `Akkustand${range}`));
+    const plug = v.is_connected ? "Eingesteckt" : "Nicht eingesteckt";
+    const src = data.connection_from_wallbox ? "laut Wallbox" : "laut Auto";
+    const hw = data.hardware.charging_state === "on" ? "Wallbox freigegeben" : "Wallbox gesperrt";
+    box.append(tile("Stecker", plug, `${src} · ${v.is_charging ? "lädt" : hw}`));
+  }
+  const cur = prices.find((x) => x.t <= now && now - x.t < SLOT_MS);
+  if (cur) box.append(tile("Preis jetzt", ct(cur.total), `${fTime(cur.t)}–${fTime(new Date(+cur.t + SLOT_MS))} · ${KIND_LABEL[cur.kind]}`));
+  const future = blocks.filter((b) => b.e > now).sort((a, b) => a.s - b.s);
+  if (future.length) {
+    const b = future[0];
+    const when = b.s <= now ? `läuft bis ${fTime(b.e)}` : `${fDayTime(b.s)}–${fTime(b.e)}`;
+    box.append(tile("Nächstes Laden", b.s <= now ? "jetzt" : relative(b.s, now), `${when} · ${kwh(b.expected_kwh)}`));
+    const totKwh = future.reduce((s, x) => s + x.expected_kwh, 0);
+    const totCost = future.reduce((s, x) => s + x.expected_cost_eur, 0);
+    box.append(tile("Geplant", euro(totCost), `${kwh(totKwh)} · Ø ${ct(totKwh ? totCost / totKwh : 0)}`));
+  } else {
+    box.append(tile("Nächstes Laden", "nichts geplant", ""));
+  }
+}
+
+function renderChart({ prices, blocks, periods }, now) {
+  const host = document.getElementById("chart");
+  const tip = document.getElementById("tip");
+  host.querySelector("svg")?.remove();
+  if (!prices.length) return;
+
+  const W = Math.max(320, host.clientWidth);
+  const narrow = W < 560;
+  const M = { l: narrow ? 50 : 56, r: 12, t: 24, b: 28 };
+  const plotH = narrow ? 200 : 260;
+  const laneH = 13, laneGap = 12;
+  const H = M.t + plotH + laneGap + laneH * 3 + laneGap + M.b;
+
+  const start = new Date(Math.floor((+now - 6 * 3600e3) / SLOT_MS) * SLOT_MS);
+  const lastEnd = new Date(+prices[prices.length - 1].t + SLOT_MS);
+  const end = range === "all" ? lastEnd : new Date(Math.min(+lastEnd, +now + Number(range) * 3600e3));
+  const visible = prices.filter((x) => +x.t + SLOT_MS > +start && x.t < end);
+  if (!visible.length) return;
+
+  let lo = Math.min(...visible.map((x) => x.total));
+  let hi = Math.max(...visible.map((x) => x.total));
+  // Linie, keine Balken: die Achse darf über 0 beginnen, sonst wird die Kurve flach.
+  lo = lo < 0.05 ? Math.min(0, Math.floor(lo * 20) / 20) : Math.floor((lo - 0.02) * 20) / 20;
+  hi = Math.max(lo + 0.05, Math.ceil(hi * 20) / 20);
+  const x = (d) => M.l + ((+d - +start) / (+end - +start)) * (W - M.l - M.r);
+  const y = (v) => M.t + plotH - ((v - lo) / (hi - lo)) * plotH;
+
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img",
+    "aria-label": "Strompreis über die Zeit mit geplanten Ladezeiten. Werte siehe Tabelle unter dem Diagramm." });
+
+  // Raster und y-Achse
+  const step = (hi - lo) > 0.3 ? 0.1 : 0.05;
+  for (let v = Math.ceil(lo / step - 1e-9) * step; v <= hi + 1e-9; v += step) {
+    svg.append(svgEl("line", { x1: M.l, x2: W - M.r, y1: y(v), y2: y(v),
+      stroke: Math.abs(v) < 1e-9 ? "var(--axis)" : "var(--grid)", "stroke-width": 1 }));
+    const t = svgEl("text", { x: M.l - 6, y: y(v) + 4, "text-anchor": "end", "font-size": 11, fill: "var(--text-2)" });
+    t.textContent = Math.round(v * 100);
+    svg.append(t);
+  }
+  const unit = svgEl("text", { x: M.l - 6, y: M.t - 12, "text-anchor": "end", "font-size": 11, fill: "var(--text-2)" });
+  unit.textContent = "ct";
+  svg.append(unit);
+
+  // Tagesgrenzen + Beschriftung
+  const lanesTop = M.t + plotH + laneGap;
+  const bottom = lanesTop + laneH * 3 + laneGap;
+  let cursor = new Date(start);
+  const seen = new Set();
+  for (let t = +start; t <= +end; t += SLOT_MS) {
+    const d = new Date(t);
+    const key = dayKey(d);
+    const hm = fTime(d);
+    if (hm === "00:00" && !seen.has(key)) {
+      seen.add(key);
+      svg.append(svgEl("line", { x1: x(d), x2: x(d), y1: M.t, y2: bottom, stroke: "var(--axis)", "stroke-width": 1 }));
+    }
+    const labelEvery = (+end - +start) > 4 * 86400e3 ? ["12:00"] : ["00:00", "06:00", "12:00", "18:00"];
+    if (labelEvery.includes(hm)) {
+      const lab = svgEl("text", { x: x(d), y: H - 8, "text-anchor": "middle", "font-size": 11, fill: "var(--text-2)" });
+      lab.textContent = hm === "12:00" ? (narrow ? fWeekday(d) : fDay(d)) : hm.slice(0, 2);
+      svg.append(lab);
+    }
+  }
+
+  // Lanes: Günstig / Laden / Sperre
+  const clipX = (d) => Math.max(M.l, Math.min(W - M.r, x(d)));
+  const phases = (data.cheap_phases || []).map((p) => ({ ...p, s: new Date(p.start), e: new Date(p.end) }));
+  const lane = (row, label) => {
+    const ty = lanesTop + row * laneH + laneH - 2;
+    const t = svgEl("text", { x: M.l - 6, y: ty, "text-anchor": "end", "font-size": 10, fill: "var(--text-2)" });
+    t.textContent = label;
+    svg.append(t);
+  };
+  lane(0, "Günstig");
+  lane(1, "Laden");
+  lane(2, "Sperre");
+  for (const ph of phases) {
+    if (ph.e <= start || ph.s >= end) continue;
+    const x1 = clipX(ph.s), x2 = clipX(ph.e);
+    svg.append(svgEl("rect", { x: x1, y: lanesTop + 1, width: Math.max(2, x2 - x1 - 1), height: laneH - 2, rx: 2,
+      fill: `var(--s-${kind(ph.source)})`, opacity: ph.best ? 1 : 0.45 }));
+  }
+  for (const b of blocks) {
+    if (b.e <= start || b.s >= end) continue;
+    const x1 = clipX(b.s), x2 = clipX(b.e);
+    svg.append(svgEl("rect", { x: x1, y: lanesTop + laneH + 1, width: Math.max(2, x2 - x1 - 1), height: laneH - 2, rx: 2,
+      fill: "var(--charge)", opacity: b.e <= now ? 0.4 : 1 }));
+    // dezentes Band im Preisdiagramm
+    svg.append(svgEl("rect", { x: x1, y: M.t, width: Math.max(1, x2 - x1), height: plotH,
+      fill: "var(--charge)", opacity: 0.06 }));
+  }
+  for (const p of periods) {
+    if (p.e <= start || p.s >= end) continue;
+    const x1 = clipX(p.s), x2 = clipX(p.e);
+    svg.append(svgEl("rect", { x: x1, y: lanesTop + 2 * laneH + 1, width: Math.max(2, x2 - x1 - 1), height: laneH - 2, rx: 2,
+      fill: "var(--block)", opacity: p.name === "noauto" ? 0.55 : 1 }));
+  }
+
+  // Preislinien als Stufen, je Quelle ein Pfad
+  for (const k of ["estimate", "forecast", "tibber"]) {
+    let d = "";
+    let prevEnd = null;
+    for (const p of visible) {
+      if (p.kind !== k) { prevEnd = null; continue; }
+      const xs = x(Math.max(+p.t, +start)), xe = x(Math.min(+p.t + SLOT_MS, +end)), yy = y(p.total);
+      d += (prevEnd !== null && Math.abs(prevEnd - xs) < 0.5) ? `L${xs},${yy}L${xe},${yy}` : `M${xs},${yy}L${xe},${yy}`;
+      prevEnd = xe;
+    }
+    if (d) svg.append(svgEl("path", { d, fill: "none", stroke: `var(--s-${k})`, "stroke-width": 2,
+      "stroke-linejoin": "round" }));
+  }
+
+  // Jetzt-Linie
+  svg.append(svgEl("line", { x1: x(now), x2: x(now), y1: M.t, y2: bottom, stroke: "var(--text)", "stroke-width": 1.5 }));
+  const nowLab = svgEl("text", { x: x(now) + 4, y: M.t + 10, "font-size": 11, fill: "var(--text)" });
+  nowLab.textContent = "jetzt";
+  svg.append(nowLab);
+
+  // Hover: Fadenkreuz rastet auf die Viertelstunde ein
+  const cross = svgEl("line", { y1: M.t, y2: bottom, stroke: "var(--text-2)", "stroke-width": 1, visibility: "hidden" });
+  const dot = svgEl("circle", { r: 4.5, stroke: "var(--surface)", "stroke-width": 2, visibility: "hidden" });
+  svg.append(cross, dot);
+  const hit = svgEl("rect", { x: M.l, y: M.t, width: W - M.l - M.r, height: bottom - M.t, fill: "transparent", tabindex: 0 });
+  svg.append(hit);
+  const show = (clientX) => {
+    const r = svg.getBoundingClientRect();
+    const px = (clientX - r.left) * (W / r.width);
+    const t = +start + ((px - M.l) / (W - M.l - M.r)) * (+end - +start);
+    const p = visible.find((q) => +q.t <= t && t < +q.t + SLOT_MS);
+    if (!p) return hide();
+    const cx = x(+p.t + SLOT_MS / 2);
+    cross.setAttribute("x1", cx); cross.setAttribute("x2", cx); cross.setAttribute("visibility", "visible");
+    dot.setAttribute("cx", cx); dot.setAttribute("cy", y(p.total));
+    dot.setAttribute("fill", `var(--s-${p.kind})`); dot.setAttribute("visibility", "visible");
+    const charging = blocks.find((b) => b.s <= p.t && p.t < b.e);
+    const blocked = periods.find((b) => b.s <= p.t && p.t < b.e);
+    const lines = [
+      el("div", {}, el("strong", {}, ct(p.total, 1)), " ", el("span", { class: "muted" }, KIND_LABEL[p.kind])),
+      el("div", { class: "muted" }, `${fDay(p.t)} ${fTime(p.t)}–${fTime(new Date(+p.t + SLOT_MS))}`),
+    ];
+    if (p.kind === "estimate" && p.raw_total != null && p.total - p.raw_total > 0.0005) {
+      lines.push(el("div", { class: "muted" }, `inkl. ${ct(p.total - p.raw_total)} Aufschlag`));
+    }
+    if (charging) lines.push(el("div", {}, `Laden geplant (${charging.plan.summary || "Ladeziel"})`));
+    const phase = phases.find((q) => q.s <= p.t && p.t < q.e);
+    if (phase) lines.push(el("div", {}, `Günstige Phase, Ø ${ct(phase.avg)}`));
+    if (blocked) lines.push(el("div", {}, blocked.name === "nocharge" ? "Sperrzone (#nocharge)" : "#noauto"));
+    tip.replaceChildren(...lines);
+    tip.style.display = "block";
+    const hostR = host.getBoundingClientRect();
+    const left = (cx / W) * r.width + (r.left - hostR.left);
+    const tw = tip.offsetWidth;
+    tip.style.left = `${Math.min(Math.max(0, left + 12), hostR.width - tw)}px`;
+    if (left + 12 + tw > hostR.width) tip.style.left = `${Math.max(0, left - tw - 12)}px`;
+    tip.style.top = `${(y(p.total) / H) * r.height - 10}px`;
+  };
+  const hide = () => {
+    tip.style.display = "none";
+    cross.setAttribute("visibility", "hidden");
+    dot.setAttribute("visibility", "hidden");
+  };
+  hit.addEventListener("pointermove", (e) => show(e.clientX));
+  hit.addEventListener("pointerdown", (e) => show(e.clientX));
+  hit.addEventListener("pointerleave", hide);
+  let focusT = +now;
+  hit.addEventListener("focus", () => { const r = svg.getBoundingClientRect(); show(r.left + (x(focusT) / W) * r.width); });
+  hit.addEventListener("blur", hide);
+  hit.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    focusT = Math.min(+end - 1, Math.max(+start, focusT + (e.key === "ArrowRight" ? 1 : -1) * 3600e3));
+    const r = svg.getBoundingClientRect();
+    show(r.left + (x(focusT) / W) * r.width);
+  });
+
+  host.append(svg);
+}
+
+function renderPhases(now) {
+  const table = document.getElementById("phases");
+  table.replaceChildren();
+  const phases = (data.cheap_phases || []).map((p) => ({ ...p, s: new Date(p.start), e: new Date(p.end) }));
+  document.getElementById("phases-note").textContent = phases.length
+    ? "Zeiträume im günstigsten Viertel aller kommenden Preise. ★ = die drei günstigsten."
+    : "Keine Preise für die kommenden Tage.";
+  if (!phases.length) return;
+  table.append(el("thead", {}, el("tr", {},
+    el("th", {}, "Wann"), el("th", {}, "Dauer"), el("th", { class: "num" }, "Ø Preis"),
+    el("th", { class: "num hide-narrow" }, "Tiefst"), el("th", {}, "Quelle"))));
+  const tb = el("tbody");
+  for (const p of phases) {
+    const hours = (p.e - p.s) / 3600e3;
+    const mins = Math.round(hours * 60);
+    const dur = mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)}${mins % 60 ? ":" + String(mins % 60).padStart(2, "0") : ""} h`;
+    const narrow = window.innerWidth < 560;
+    const k = kind(p.source);
+    tb.append(el("tr", { class: p.best ? "best" : "" },
+      el("td", {}, `${narrow ? fWeekday(p.s) : fDay(p.s)} ${fTime(p.s)}–${fEnd(p.s, p.e)}`, el("div", { class: "muted small" }, relative(p.s, now))),
+      el("td", { class: "nowrap" }, dur),
+      el("td", { class: "num nowrap" }, ct(p.avg)),
+      el("td", { class: "num hide-narrow" }, ct(p.min)),
+      el("td", {}, el("span", { class: `badge ${k}` }, KIND_LABEL[k]))));
+  }
+  table.append(tb);
+}
+
+function renderPlans(now) {
+  const box = document.getElementById("plans");
+  box.replaceChildren();
+  const plans = [...data.plans].sort((a, b) => new Date(a.deadline) - new Date(b.deadline));
+  if (!plans.length) {
+    box.append(el("p", { class: "muted" }, "Keine Ladeziele und keine Auto-Planung."));
+    return;
+  }
+  const reached = plans.filter((p) => p.kwh_needed <= 0 && !p.blocks.length && p.target_event_id !== "auto-plan");
+  for (const plan of plans.filter((p) => !reached.includes(p))) {
+    const isAuto = plan.target_event_id === "auto-plan";
+    const name = plan.summary || (isAuto ? "Auto-Planung" : "Ladeziel");
+    const deadline = new Date(plan.deadline);
+    const head = el("div", {}, el("strong", {}, name), " ",
+      el("span", { class: "muted" }, `→ ${plan.target_soc} % bis ${fDayTime(deadline)}`));
+    const blocks = plan.blocks.filter((b) => new Date(b.end) > now);
+    const kwhSum = blocks.reduce((s, b) => s + b.expected_kwh, 0);
+    const cost = blocks.reduce((s, b) => s + b.expected_cost_eur, 0);
+    const sub = blocks.length
+      ? el("div", { class: "muted small" }, `${kwh(kwhSum)} für ${euro(cost)} (Ø ${ct(kwhSum ? cost / kwhSum : 0)})`)
+      : el("div", { class: "muted small" }, plan.blocks.length
+        ? "alle geplanten Ladezeiten vorbei"
+        : (plan.kwh_needed > 0 ? "lädt über die Auto-Planung mit" : "erreicht, nichts zu laden"));
+    const list = el("ul");
+    for (const b of blocks) {
+      const s = new Date(b.start), e = new Date(b.end);
+      const est = b.source === "tibber" ? "" : " (geschätzt)";
+      list.append(el("li", {}, `${fDay(s)} ${fTime(s)}–${fTime(e)}: ${kwh(b.expected_kwh)}, ${ct(b.price_eur_per_kwh)}${est}`));
+    }
+    const item = el("div", { class: "plan" }, head, sub);
+    if (blocks.length) item.append(list);
+    for (const w of plan.warnings || []) {
+      if (!plan.feasible || /Zyklen|Schätzung|Prognose/.test(w)) item.append(el("div", { class: "small warn" }, w));
+    }
+    box.append(item);
+  }
+  if (reached.length) {
+    const list = reached.map((p) => `${p.target_soc} % bis ${fDay(new Date(p.deadline))}`).join(", ");
+    box.append(el("div", { class: "plan muted small" }, `Bereits erreicht: ${list}`));
+  }
+}
+
+function renderPriceTable({ prices }, now) {
+  const table = document.getElementById("price-table");
+  table.replaceChildren(el("thead", {}, el("tr", {},
+    el("th", {}, "Zeit"), el("th", { class: "num" }, "Preis"), el("th", {}, "Quelle"))));
+  const tb = el("tbody");
+  for (const p of prices.filter((q) => +q.t + SLOT_MS > +now)) {
+    tb.append(el("tr", {}, el("td", {}, `${fDay(p.t)} ${fTime(p.t)}`),
+      el("td", { class: "num" }, ct(p.total)), el("td", {}, KIND_LABEL[p.kind])));
+  }
+  table.append(tb);
+}
+
+document.querySelectorAll(".seg button").forEach((btn) => btn.addEventListener("click", () => {
+  range = btn.dataset.range;
+  document.querySelectorAll(".seg button").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+  if (data) render();
+}));
+let resizeTimer;
+window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => data && render(), 150); });
+load();
+setInterval(load, 60 * 1000);
+</script>
+</body>
+</html>

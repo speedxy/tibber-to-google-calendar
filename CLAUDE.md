@@ -27,12 +27,13 @@ pytest tests/                          # runs the full suite
 pytest tests/test_merger.py -v         # single file
 ```
 
-`tests/conftest.py` injects `src/` into `sys.path`, so no `pip install -e .` needed. Currently 413 tests covering quarter-hour price grid (`test_quarter_hours.py`), wallbox metering + actual costs in `#charging` events (`test_metering.py`), multi-calendar charge targets, merger, EpexPredictor provider + fallback, self-learning price mapping, UnifiedPrice, GSI mapping, penalty curve, both Corrently and Open-Meteo providers (with `responses` HTTP mock), forecast cache lifecycle, dynamic levels, calibration logging (record/match/trim + meta-features), manual + Tessie + Tibber vehicle providers, vehicle cache lifecycle, LinearStrategy planning (incl. 15-min sub-slot expansion + partial allocation), charging sync, Tibber + Vorhersage hash-diff sync (incl. orphan-cleanup auch im Steady-State), gcal events pagination, Tibber day-rollover (yesterday-Cache), Home Assistant client (incl. get_state), `_drive_charging` logic, wallbox plug sensor override, config parsing and the Tibber Data API client (PKCE, token refresh, 401 retry).
+`tests/conftest.py` injects `src/` into `sys.path`, so no `pip install -e .` needed. Currently 424 tests covering dashboard snapshot + cheap phases + web server (`test_dashboard.py`), quarter-hour price grid (`test_quarter_hours.py`), wallbox metering + actual costs in `#charging` events (`test_metering.py`), multi-calendar charge targets, merger, EpexPredictor provider + fallback, self-learning price mapping, UnifiedPrice, GSI mapping, penalty curve, both Corrently and Open-Meteo providers (with `responses` HTTP mock), forecast cache lifecycle, dynamic levels, calibration logging (record/match/trim + meta-features), manual + Tessie + Tibber vehicle providers, vehicle cache lifecycle, LinearStrategy planning (incl. 15-min sub-slot expansion + partial allocation), charging sync, Tibber + Vorhersage hash-diff sync (incl. orphan-cleanup auch im Steady-State), gcal events pagination, Tibber day-rollover (yesterday-Cache), Home Assistant client (incl. get_state), `_drive_charging` logic, wallbox plug sensor override, config parsing and the Tibber Data API client (PKCE, token refresh, 401 retry).
 
 ## Repo layout
 
 ```
 tibber-to-google-calendar.py    # Thin CLI wrapper (argparse + sys.path bootstrap)
+dashboard.py                    # Startet den Dashboard-Webserver (DASHBOARD-Block in config.json)
 src/tibber_charge/
   config.py                     # load_config() → Config dataclass
   main.py                       # run(base_dir, log_level) — orchestrator
@@ -71,6 +72,10 @@ src/tibber_charge/
     tessie.py                   # TessieVehicleProvider (use_cache=true, kein Wake)
     tibber.py                   # TibberVehicleProvider (Tibber Data API, Default-Empfehlung)
     cache.py                    # fetch_status_with_cache mit Backoff
+  dashboard/
+    snapshot.py                 # build_snapshot()/write_snapshot() → dashboard.json, cheap_phases()
+    server.py                   # ThreadingHTTPServer (stdlib): / + /api/snapshot, optional Basic Auth
+    static/index.html           # Dashboard-Seite, Diagramm als handgebautes SVG
   routing.py                    # distance_km() — Termin-Ort → Straßen-km (Nominatim + OSRM, gecacht in state.routing)
   hardware/                     # externe Steuerung
     homeassistant.py            # HomeAssistantClient (set_input_boolean, write_input_datetime)
@@ -334,6 +339,16 @@ Input events the user creates to specify charge deadlines. Read but never modifi
 **Lookahead window**: `CHARGING.target_lookahead_days` (Default 30, vorher fest 7) gilt für `#charge`, `#nocharge` und `#noauto`/`#auto`.
 
 **Schätzpreise hinter dem Preisfenster** (`prices/estimate.py`, seit 2026-11-21): Liegt ein offenes Ziel (`target_soc > SoC`) hinter dem Preisfenster, hängt `main._extend_with_estimates` Schätzpreise je Viertelstunde (Stundenpreis aus dem Verlauf) bis zur spätesten solchen Deadline an `merged_prices` an und verschiebt `window_end` dorthin; danach läuft alles wie gehabt (Mindestziel, Auto-Plan, `#noauto`-Sperre). Schätzung: die letzten `REPLAY_DAYS` = 14 Tage des Tibber-Verlaufs zyklisch fortgeschrieben (t → t − 14 d, − 28 d …, erhält Tagesprofil und Streuung) + `ESTIMATE_PENALTY` 2 ct (bis 2026-11-26 5 ct; Rückvergleich über rund 460 simulierte Urlaube 2023-2026: 2 ct schlagen 5 ct und 10 ct, ganz ohne Aufschlag wartet der Planer im Herbst zu lange; ein Jahreszeiten-Faktor brachte nur rund 0,1 ct/kWh und wurde nicht gebaut), `source="price_history"`. Nur für die Planung, nicht für `#Vorhersage`-Termine. Verlauf aus `tibber/history.recent_prices` (`state.price_history.prices` = `[[startsAt, total], …]`, alter Cache nur mit `totals` gilt als veraltet). Grund: Urlaub 12.11.–02.12. mit 100-%-Ziel am 03.12.; die `#noauto`-Schwelle (P5 der letzten 30 Tage, 22,8 ct) hing an windigen Herbsttagen, Stunden um 30 ct blieben ungenutzt, danach kosteten sie 37 ct. Tests: `conftest.py` patcht `main.recent_prices` auf `[]`.
+
+## Dashboard (seit 2026-12-11)
+
+Webseite im Heimnetz statt Kalendersuche nach günstigen Zeiten. Zwei Teile:
+
+- **`dashboard.json`** (base_dir, gitignored): `main._write_dashboard` schreibt sie jeden Lauf nach `_drive_charging` atomar (`dashboard/snapshot.py`). Inhalt: Preise genau so, wie der Planer sie benutzt hat (Tibber + umgerechnete Prognose + Schätzpreise hinter dem Fenster), Pläne (`ChargePlan.to_dict()` + `summary` + `total_cost_eur`), Zeiträume `nocharge`/`noauto`/`auto`, Fahrzeug, Wallbox, Fehlerstände, `cheap_phases`. Die Werte kommen über den optionalen Parameter `context` von `_plan_charge_targets` (Preise inkl. Schätzung, `window_end`, Zeiträume, `noauto_threshold`). Ohne Neuplanung (Kalender nicht lesbar) gibt es nur `merged` und die gespeicherten Pläne ohne Titel, `replanned=false`. Ein Fehler beim Schreiben loggt nur eine Warnung.
+- **Günstige Phasen** (`cheap_phases`): Viertelstunden ab jetzt mit Preis ≤ min(25-%-Quantil, Median − 0,5 ct) aller kommenden Preise; teurere Lücken bis 2 Viertelstunden werden überbrückt, Phasen unter 30 min fallen weg, die drei mit dem niedrigsten Ø-Preis bekommen `best`. Die Median-Bedingung verhindert, dass bei fast flachen Preisen alles „günstig“ ist (das Quantil allein lag dann auf dem Normalpreis). Quelle der Phase = unsicherste enthaltene (Tibber < Prognose < Schätzung).
+- **Webserver** (`dashboard.py` → `dashboard/server.py`): nur Standardbibliothek, liefert `/` und `/api/snapshot`, sonst 404 (keine Dateiauslieferung aus dem Repo). Optional Basic Auth über `DASHBOARD.password`. Die Seite rendert das Diagramm selbst als SVG (keine CDN-/Fremdbibliotheken) und lädt jede Minute neu. Referenz-Setup: systemd-Benutzerdienst `tibber-dashboard.service`, Port 8130.
+
+Geplant (siehe Gespräch 2026-12-11): Stufe 2 Ladeprotokoll + Statistik (Ø Ladepreis gegenüber Ø Strompreis, dauerhaftes Preisarchiv, weil `state.json` wegwerfbar ist), Stufe 3 Aktionen, die `#charge`/`#nocharge`-Termine im Kalender anlegen, statt eine zweite Steuerung zu bauen.
 
 ## Conventions
 

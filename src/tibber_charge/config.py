@@ -170,6 +170,17 @@ class TibberDataApiConfig:
 
 
 @dataclass(frozen=True)
+class DashboardConfig:
+    """Webserver für das Dashboard (`dashboard.py`). Nur fürs Heimnetz gedacht.
+
+    `password` leer → kein Passwortschutz. Benutzername beliebig (Basic Auth).
+    """
+    host: str = "0.0.0.0"
+    port: int = 8130
+    password: str | None = None
+
+
+@dataclass(frozen=True)
 class Config:
     tibber_api_key: str
     google_calendar_id: str
@@ -184,6 +195,7 @@ class Config:
     timezone: str = DEFAULT_TIMEZONE
     # Kalender für #Tibber- und #Vorhersage-Termine. None → GOOGLE_CALENDAR_ID.
     price_calendar_id: str | None = None
+    dashboard: DashboardConfig = field(default_factory=DashboardConfig)
 
     @property
     def prices_calendar_id(self) -> str:
@@ -357,6 +369,17 @@ def load_config(base_dir: str) -> Config:
         logging.warning(f"⚠️ ROUTING-Block ungültig ({e}). Verwende Defaults.")
         routing = RoutingConfig()
 
+    dashboard_raw = data.get("DASHBOARD") or {}
+    try:
+        dashboard = DashboardConfig(
+            host=str(dashboard_raw.get("host", DashboardConfig.host)),
+            port=int(dashboard_raw.get("port", DashboardConfig.port)),
+            password=str(dashboard_raw["password"]) if dashboard_raw.get("password") else None,
+        )
+    except (TypeError, ValueError) as e:
+        logging.warning(f"⚠️ DASHBOARD-Block ungültig ({e}). Verwende Defaults.")
+        dashboard = DashboardConfig()
+
     return Config(
         tibber_api_key=data["TIBBER_API_KEY"],
         google_calendar_id=data["GOOGLE_CALENDAR_ID"],
@@ -369,6 +392,7 @@ def load_config(base_dir: str) -> Config:
         tibber_data_api=tibber_data_api,
         timezone=tz_name,
         price_calendar_id=str(data["PRICE_CALENDAR_ID"]) if data.get("PRICE_CALENDAR_ID") else None,
+        dashboard=dashboard,
     )
 
 

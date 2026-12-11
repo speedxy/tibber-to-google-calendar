@@ -381,6 +381,7 @@ Komplettes `config.json`-Beispiel findest du in `config.example.json`. Die wicht
 | `CHARGING` | nein | Puffer, Slot-Länge, Cycle-Warnung, `target_calendar_ids` (Kalender, in denen nach `#charge`-Ladezielen gesucht wird; Default nur `GOOGLE_CALENDAR_ID`), `auto_plan_enabled` / `auto_plan_target_soc` / `auto_plan_min_gap` (Auto-Planung, Default an / 100 % / ab 3 Punkten darunter), `targets_as_minimum` (`#charge`-Ziele nur als Mindest-SoC unter der Auto-Planung, Default aus), `noauto_cheap_percentile` (in `#noauto`-Zeiträumen trotzdem in den günstigsten X % der letzten 30 Tage laden, Default 5, 0 = aus), `km_reserve_soc` (Reserve für km-Ziele, Default 20 Punkte), `full_soc_threshold` (gemeldeter SoC ab diesem Wert gilt als 100 %, Default 99), `target_lookahead_days` (so viele Tage voraus werden `#charge`-, `#nocharge`- und `#noauto`/`#auto`-Termine gelesen, Default 30) |
 | `ROUTING` | nein | Zuhause (`home_latitude`/`home_longitude` oder `home_address`), `round_trip` (Default an), `enabled`, eigene `nominatim_url`/`osrm_url` |
 | `HOMEASSISTANT` | nein | Default `enabled=false`. Mit Steuerung: URL+Token+Entity-IDs |
+| `DASHBOARD` | nein | Webserver fürs Dashboard: `host` (Default `0.0.0.0`), `port` (Default 8130), `password` (leer = ohne Passwortschutz) |
 
 Geheimnisse (`config.json`, `service_account.json`, `tibber_data_token.json`) sind via `.gitignore` ausgeschlossen.
 
@@ -502,6 +503,45 @@ Nur die Tibber-Anmeldung braucht einmalig einen Browser. Zwei Wege:
 * **Per SSH-Tunnel:** `ssh -L 8765:localhost:8765 <server>` und dort `python scripts/tibber_data_auth.py` ohne Option starten. Den ausgegebenen Link im Browser des Laptops öffnen, die Rückleitung läuft durch den Tunnel zum Server.
 
 Nicht empfohlen: `tibber_data_token.json` vom Laptop auf den Server kopieren und dann an beiden Stellen laufen lassen. Tibber tauscht das Erneuerungstoken bei jeder Nutzung aus; zwei Rechner würden sich gegenseitig aussperren. Wenn du die Datei kopierst, auf dem Laptop danach nicht mehr ausführen.
+
+### **Dashboard im Heimnetz**
+
+Eine Übersicht im Browser, damit man für günstige Zeiten nicht den Kalender durchsuchen muss:
+
+* **Preisverlauf** über bis zu 7 Tage: Tibber-Preise, Prognose und Schätzpreise in eigenen Farben, darunter die günstigen Phasen, die geplanten Ladezeiten und die Sperrzonen (`#nocharge`/`#noauto`). Mit Maus oder Finger zeigt das Diagramm Preis und Plan je Viertelstunde.
+* **Günstige Phasen**: Zeiträume im günstigsten Viertel der kommenden Preise, mit Ø-Preis und Quelle. ★ markiert die drei günstigsten.
+* **Status**: Akkustand, Stecker, Wallbox, aktueller Preis, nächstes Laden und Plankosten.
+* **Ladeziele** mit ihren Ladezeiten und Kosten.
+
+Jeder Cron-Lauf schreibt dafür `dashboard.json` (Preise, Pläne, Zeiträume, wie der Planer sie gerechnet hat). Der Webserver liest nur diese Datei, nutzt nur die Python-Standardbibliothek und hält keinen Lock.
+
+```bash
+python dashboard.py                # http://<server>:8130/
+python dashboard.py --port 8200    # anderer Port
+```
+
+Dauerbetrieb als systemd-Benutzerdienst (`loginctl enable-linger <user>`, damit er ohne Anmeldung läuft), z. B. `~/.config/systemd/user/tibber-dashboard.service`:
+
+```ini
+[Unit]
+Description=Tibber-Ladeplanung: Dashboard im Heimnetz
+After=network-online.target
+
+[Service]
+Environment=TZ=Europe/Berlin
+WorkingDirectory=/pfad/zum/repo
+ExecStart=/pfad/zum/repo/.venv/bin/python /pfad/zum/repo/dashboard.py
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload && systemctl --user enable --now tibber-dashboard
+```
+
+Das Dashboard ist fürs Heimnetz gedacht, nicht fürs Internet. Mit `DASHBOARD.password` fragt der Browser nach einem Passwort (Benutzername beliebig). Ohne Verschlüsselung (HTTP) schützt das nur vor Mitbewohnern, nicht vor Mitlesern im Netz.
 
 ### **Kalibrierungs-Report**
 
@@ -647,6 +687,11 @@ src/tibber_charge/
     charging_sync.py                # Hash-Diff + per-ID + Orphan-Cleanup für #charging
   hardware/
     homeassistant.py                # HA-REST-Client
+  dashboard/
+    snapshot.py                     # dashboard.json je Lauf + günstige Phasen
+    server.py                       # Webserver (Standardbibliothek) für Seite + /api/snapshot
+    static/index.html               # Dashboard-Seite (Diagramm in SVG, ohne Fremdbibliotheken)
+dashboard.py                        # Startet das Dashboard
 scripts/
   calibration_report.py             # Adhoc-Auswertung der Forecast-Genauigkeit
   tibber_data_auth.py               # Einmalige Anmeldung an der Tibber Data API + Geräte-Übersicht

@@ -35,3 +35,7 @@ cron.log
 
 # Ladeprotokoll (gemessene Energie und Kosten)
 charging_log.csv
+
+# Momentaufnahme fürs Dashboard (jeder Lauf schreibt sie neu)
+dashboard.json
+dashboard.json.tmp.*

@@ -47,6 +47,7 @@ from tibber_charge.prices.types import UnifiedPrice
 from tibber_charge.routing import distance_km, prune_cache
 from tibber_charge.vehicle.base import VehicleStatus
 from tibber_charge.vehicle.cache import fetch_status_with_cache
+from tibber_charge.dashboard.snapshot import build_snapshot, write_snapshot
 from tibber_charge.state import CalendarEventsCache, load_state, save_state, state_lock
 from tibber_charge.tibber.cache import fetch_with_cache
 from tibber_charge.tibber.history import cheap_threshold, recent_prices
@@ -84,12 +85,17 @@ def _plan_charge_targets(
     vehicle_status: VehicleStatus | None,
     merged_prices: list[UnifiedPrice],
     now: datetime,
+    context: dict | None = None,
 ) -> tuple[list[ChargePlan], dict]:
     """Liest #charge-Targets aus allen konfigurierten Kalendern, berechnet Pläne, loggt.
 
     Liefert (Pläne, Ladeziele nach Event-ID). Die Ladeziele braucht der
     Calendar-Sync, um den Plan in den richtigen Quell-Kalender zu schreiben.
+    `context` (optional) bekommt für das Dashboard die Preise inkl. Schätzung,
+    das Fensterende und die Sperr-/Auto-Zeiträume.
     """
+    if context is None:
+        context = {}
     targets: list = []
     blocked: list[tuple[datetime, datetime]] = []
     auto_periods: list[tuple[datetime, datetime]] = []    # #auto
@@ -157,6 +163,10 @@ def _plan_charge_targets(
     # darf. Ohne auto_plan_enabled ist alles außerhalb von #auto-Terminen gesperrt.
     auto_enabled = config.charging.auto_plan_enabled
     auto_blocked = list(noauto_periods)
+    context.update(
+        prices=merged_prices, window_end=window_end,
+        blocked=blocked, auto=auto_periods, noauto=noauto_periods,
+    )
     if noauto_periods and window_end is not None:
         # Außergewöhnlich günstige Stunden (Quantil der letzten 30 Tage) bleiben frei.
         threshold = cheap_threshold(
@@ -168,6 +178,7 @@ def _plan_charge_targets(
                 f"(günstigste {config.charging.noauto_cheap_percentile:g} % der letzten 30 Tage)."
             )
             auto_blocked = _expensive_parts(noauto_periods, merged_prices, threshold)
+            context["noauto_threshold"] = threshold
     if not auto_enabled and window_end is not None:
         auto_enabled = any(s < window_end and e > now for s, e in auto_periods)
         auto_blocked += _gaps(auto_periods, now - timedelta(days=1), window_end)
@@ -550,6 +561,7 @@ def _run_locked(base_dir: str, config) -> None:
     creds = None
     plans: list[ChargePlan] | None = None
     targets_by_id: dict = {}
+    plan_context: dict = {}
     if not tibber_only_dicts and not forecast_only:
         logging.warning("⚠️ Keine Preise verfügbar — Kalender-Sync übersprungen.")
     else:
@@ -560,7 +572,7 @@ def _run_locked(base_dir: str, config) -> None:
         _reset_caches_on_calendar_change(state, config.google_calendar_id, config.prices_calendar_id)
         try:
             plans, targets_by_id = _plan_charge_targets(
-                config, creds, state, vehicle_status, merged, now,
+                config, creds, state, vehicle_status, merged, now, plan_context,
             )
         except CalendarUnavailable as error:
             logging.warning(
@@ -581,6 +593,10 @@ def _run_locked(base_dir: str, config) -> None:
     _remind_unplugged(config, state, plans, vehicle_status, now)
 
     save_state(base_dir, state)
+    _write_dashboard(
+        base_dir, now, plan_context.get("prices", merged), plans, targets_by_id,
+        vehicle_status, state, replanned, plan_context,
+    )
 
     if not replanned:
         return
@@ -652,6 +668,21 @@ def _run_locked(base_dir: str, config) -> None:
     save_state(base_dir, state)
 
     logging.info("Skript abgeschlossen.")
+
+
+def _write_dashboard(
+    base_dir: str, now: datetime, prices, plans, targets_by_id, vehicle_status,
+    state, replanned: bool, context: dict,
+) -> None:
+    """dashboard.json schreiben. Ein Fehler hier darf den Lauf nicht stoppen."""
+    try:
+        write_snapshot(base_dir, build_snapshot(
+            now=now, prices=prices, plans=plans, targets_by_id=targets_by_id,
+            vehicle_status=vehicle_status, state=state, replanned=replanned,
+            context=context,
+        ))
+    except Exception as e:  # noqa: BLE001 — Anzeige ist zweitrangig
+        logging.warning(f"⚠️ dashboard.json nicht geschrieben: {e}")
 
 
 def _stored_plans(state) -> list[ChargePlan]:
