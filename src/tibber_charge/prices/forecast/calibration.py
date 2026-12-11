@@ -24,7 +24,7 @@ import logging
 import statistics
 from collections import Counter
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timezone
 
 from dateutil import parser as date_parser
 
@@ -34,7 +34,7 @@ from tibber_charge.state import State
 
 
 # Cap auf den Sample-Puffer. ~200 Bytes/Sample * 500 = 100 KB im state.json.
-MAX_SAMPLES = 500
+MAX_SAMPLES = 2000   # Stunden, knapp 3 Monate
 
 
 def record_predictions(state: State, forecasts: list[UnifiedPrice], now: datetime) -> int:
@@ -181,38 +181,28 @@ def _hourly_means(forecasts: list[UnifiedPrice]) -> list[UnifiedPrice]:
 
 
 def _trim_samples(state: State, max_samples: int = MAX_SAMPLES) -> None:
-    """FIFO-Trim mit Preference für gefüllte Samples.
+    """Behält die `max_samples` Samples mit den jüngsten Zielstunden.
 
-    Bei Überschreitung des Limits: gefüllte Pairs bleiben, unbefüllte werden
-    nach Alter (oldest first) gedroppt. Wenn auch nach Drop-Unfilled noch zu
-    viele bleiben, dann oldest gefüllte raus.
+    Offene Prognosen zielen in die Zukunft und sind damit immer die jüngsten,
+    sie bleiben also stehen, bis Tibber den echten Preis liefert. Raus fallen die
+    ältesten Paare. Bis 2026-12-12 blieben gefüllte Paare immer und offene
+    flogen zuerst: Ab dem Moment, in dem der Puffer voll war (Anfang November),
+    kam keine neue Auswertung mehr hinzu.
     """
     samples = state.forecast.calibration_samples
     if len(samples) <= max_samples:
         return
 
-    filled = [s for s in samples if s.get("actual_total") is not None]
-    unfilled = [s for s in samples if s.get("actual_total") is None]
+    def _key(sample: dict) -> datetime:
+        try:
+            return date_parser.isoparse(sample.get("target_hour") or "")
+        except (ValueError, TypeError):
+            return datetime.min.replace(tzinfo=timezone.utc)
 
-    # Beide nach forecasted_at sortieren (oldest first)
-    filled.sort(key=lambda s: s.get("forecasted_at") or "")
-    unfilled.sort(key=lambda s: s.get("forecasted_at") or "")
-
-    # Bevorzugt unfilled droppen
-    overflow = len(samples) - max_samples
-    if overflow >= len(unfilled):
-        # Alle unfilled raus, dann oldest filled
-        remaining = max_samples
-        kept_filled = filled[-remaining:] if remaining > 0 else []
-        state.forecast.calibration_samples = kept_filled
-        logging.info(
-            f"📊 Kalibrierungs-Puffer auf {max_samples} getrimmt — "
-            f"{len(unfilled)} unbefüllte verworfen, {len(filled) - len(kept_filled)} älteste gefüllte verworfen."
-        )
-    else:
-        kept_unfilled = unfilled[overflow:]  # die neuesten unfilled bleiben
-        state.forecast.calibration_samples = filled + kept_unfilled
-        logging.info(
-            f"📊 Kalibrierungs-Puffer auf {max_samples} getrimmt — "
-            f"{overflow} älteste unbefüllte verworfen."
-        )
+    ordered = sorted(samples, key=_key)
+    dropped = ordered[:-max_samples]
+    state.forecast.calibration_samples = ordered[-max_samples:]
+    logging.info(
+        f"📊 Kalibrierungs-Puffer auf {max_samples} gekürzt — {len(dropped)} älteste Zielstunden verworfen "
+        f"({sum(1 for d in dropped if d.get('actual_total') is None)} davon ohne echten Preis)."
+    )

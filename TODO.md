@@ -31,7 +31,7 @@ Mit dem aktuellen Stand werden bei jedem fresh-Forecast für jede Stunde folgend
 - **Kontext (aus `target_hour` abgeleitet):** `hour_of_day_local`, `weekday`, `month`
 - **Reality (post-hoc gefüllt):** `actual_total`, `actual_tibber_level`, `actual_filled_at`
 
-500 Samples FIFO mit Preference für gefüllte Pairs. Nach ~1 Woche Live-Betrieb hast du etwa 168 (Tibber-Horizont) + Forecast-Stunden gefüllte Paare zum Auswerten.
+2000 Samples, die ältesten Zielstunden fallen zuerst raus. Nach ~1 Woche Live-Betrieb hast du etwa 168 (Tibber-Horizont) + Forecast-Stunden gefüllte Paare zum Auswerten.
 
 `scripts/calibration_report.py` druckt MAE/Bias-Buckets — gut für manuelle Anker-Justierung, aber nicht das Endziel.
 

@@ -590,7 +590,7 @@ Tibber wird nicht bei jedem Cron-Tick abgefragt. `today`-Preise werden 1× pro T
 * Letzter bekannter Fahrzeug-Status
 * Berechnete Pläne mit Hashes + erstellten Kalender-Event-IDs
 * Letzter Wallbox-Schaltzustand
-* Kalibrierungs-Samples (Forecast vs. realer Tibber-Preis, max. 500 FIFO)
+* Kalibrierungs-Samples (Forecast vs. realer Tibber-Preis, max. 2000, älteste zuerst)
 
 Schreibvorgänge sind atomar (`tmp + os.replace + fsync`); `state.lock` verhindert parallele Cron-Läufe. Löschen ist immer sicher — nächster Lauf rebuilded.
 

@@ -141,22 +141,21 @@ def test_trim_dropt_unbefuellt_zuerst():
     assert len(s.forecast.calibration_samples) == MAX_SAMPLES
 
 
-def test_trim_behaelt_befuellte_bevorzugt():
+def test_trim_verwirft_aelteste_zielstunden_auch_wenn_befuellt():
+    """Bug bis 2026-12-12: Gefüllte Paare blieben immer, neue Prognosen flogen
+    raus, bevor Tibber ihren Preis lieferte. Die Auswertung fror ein."""
     s = State()
-    # MAX_SAMPLES gefüllte + 50 unbefüllte → unbefüllte sollten zuerst raus
-    filled_count = MAX_SAMPLES
-    forecasts_filled = [_up(h) for h in range(filled_count)]
-    record_predictions(s, forecasts_filled, _now())
-    # Künstlich befüllen
+    record_predictions(s, [_up(h - MAX_SAMPLES) for h in range(MAX_SAMPLES)], _now())
     for sample in s.forecast.calibration_samples:
         sample["actual_total"] = 0.20
-        sample["actual_filled_at"] = _now().isoformat()
-    # Jetzt unbefüllte hinzufügen
-    forecasts_unfilled = [_up(filled_count + h) for h in range(50)]
-    record_predictions(s, forecasts_unfilled, _now())
-    # MAX_SAMPLES insgesamt → die 50 unbefüllten wurden gedroppt
-    assert len(s.forecast.calibration_samples) == MAX_SAMPLES
-    assert all(s.get("actual_total") is not None for s in s.forecast.calibration_samples)
+    # Neue Prognosen für die nächsten 50 Stunden
+    record_predictions(s, [_up(h + 1) for h in range(50)], _now())
+    samples = s.forecast.calibration_samples
+    assert len(samples) == MAX_SAMPLES
+    assert sum(1 for x in samples if x["actual_total"] is None) == 50
+    # Die 50 ältesten gefüllten sind weg
+    oldest = min(datetime.fromisoformat(x["target_hour"]) for x in samples)
+    assert oldest == _now() + timedelta(hours=50 - MAX_SAMPLES)
 
 
 def test_record_ignoriert_ungueltigen_starts_at():
