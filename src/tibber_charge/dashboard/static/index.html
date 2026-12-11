@@ -102,7 +102,7 @@ button:disabled { opacity: 0.5; cursor: default; }
   color: var(--text-2); cursor: pointer;
 }
 .seg button[aria-pressed="true"] { background: var(--text); color: var(--surface); }
-.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--text-2); }
+.legend { margin: 8px 0; display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--text-2); }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .key-line { width: 16px; height: 0; border-top: 2px solid; display: inline-block; }
 .key-rect { width: 12px; height: 10px; border-radius: 2px; display: inline-block; }
@@ -136,8 +136,17 @@ details summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
 @media (max-width: 560px) {
   .hide-narrow { display: none; }
   th, td { padding: 6px 4px; }
-  .tiles { grid-template-columns: 1fr 1fr; }
-  .tile .value { font-size: 20px; }
+  main { padding: 10px 10px 40px; }
+  header { margin-bottom: 8px; }
+  h1 { font-size: 18px; }
+  .card { padding: 12px 10px; margin-bottom: 12px; }
+  .tiles { grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 10px; }
+  .tile { padding: 6px 8px; border-radius: 8px; }
+  .tile .label, .tile .sub { font-size: 11px; line-height: 1.3; }
+  .tile .value { font-size: 17px; margin: 0; }
+  .toolbar .chart-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .toolbar { justify-content: flex-end; margin-bottom: 4px; }
+  .legend { font-size: 12px; gap: 2px 12px; }
 }
 </style>
 </head>
@@ -153,20 +162,12 @@ details summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
 
   <section class="card" aria-labelledby="h-chart">
     <div class="toolbar">
-      <h2 id="h-chart" style="margin:0">Strompreis und Ladeplan</h2>
+      <h2 id="h-chart" class="chart-title" style="margin:0">Strompreis und Ladeplan</h2>
       <div class="seg" role="group" aria-label="Zeitraum">
         <button type="button" data-range="48" aria-pressed="false">48 h</button>
         <button type="button" data-range="168" aria-pressed="true">7 Tage</button>
         <button type="button" data-range="all" aria-pressed="false">Alles</button>
       </div>
-    </div>
-    <div class="legend" aria-hidden="true">
-      <span><i class="key-line" style="border-color:var(--s-tibber)"></i>Tibber (fest)</span>
-      <span><i class="key-line" style="border-color:var(--s-forecast)"></i>Prognose</span>
-      <span><i class="key-line" style="border-color:var(--s-estimate)"></i>Schätzung aus Verlauf</span>
-      <span><i class="key-rect" style="background:var(--s-forecast)"></i>Günstige Phase (★ kräftig)</span>
-      <span><i class="key-rect" style="background:var(--charge)"></i>Geplantes Laden</span>
-      <span><i class="key-rect" style="background:var(--block)"></i>Gesperrt (#nocharge / #noauto)</span>
     </div>
     <div id="chart"><div class="tooltip" id="tip"></div></div>
     <div class="selection-bar" id="selection-bar">
@@ -175,6 +176,14 @@ details summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
       <button type="button" class="link" data-sel="nocharge">Hier nicht laden …</button>
       <button type="button" class="link" data-sel="noauto">Auto-Planung hier aus …</button>
       <button type="button" class="link" data-sel="clear">Auswahl aufheben</button>
+    </div>
+    <div class="legend" aria-hidden="true">
+      <span><i class="key-line" style="border-color:var(--s-tibber)"></i>Tibber (fest)</span>
+      <span><i class="key-line" style="border-color:var(--s-forecast)"></i>Prognose</span>
+      <span><i class="key-line" style="border-color:var(--s-estimate)"></i>Schätzung aus Verlauf</span>
+      <span><i class="key-rect" style="background:var(--s-forecast)"></i>Günstige Phase (★ kräftig)</span>
+      <span><i class="key-rect" style="background:var(--charge)"></i>Geplantes Laden</span>
+      <span><i class="key-rect" style="background:var(--block)"></i>Gesperrt (#nocharge / #noauto)</span>
     </div>
     <details>
       <summary>Preise als Tabelle</summary>
@@ -261,7 +270,9 @@ const kind = (src) => src === "tibber" ? "tibber" : (src === "price_history" ? "
 const KIND_LABEL = { tibber: "Tibber", forecast: "Prognose", estimate: "Schätzung" };
 const SLOT_MS = 15 * 60 * 1000;
 let data = null;
-let range = "168";
+// Handy: 48 h als Start, 7 Tage sind auf 393 px zu gedrängt
+let range = window.matchMedia("(max-width: 560px)").matches ? "48" : "168";
+document.querySelectorAll(".seg button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.range === range)));
 let tz = "Europe/Berlin";
 
 const el = (tag, attrs = {}, ...children) => {
@@ -390,8 +401,10 @@ function renderChart({ prices, blocks, periods }, now) {
 
   const W = Math.max(320, host.clientWidth);
   const narrow = W < 560;
-  const M = { l: narrow ? 50 : 56, r: 12, t: 24, b: 28 };
-  const plotH = narrow ? 200 : 260;
+  // Handy: schmale y-Achse (nur Zahlen), die Spuren erklärt die Legende darunter
+  const M = { l: narrow ? 24 : 56, r: narrow ? 4 : 12, t: narrow ? 18 : 24, b: narrow ? 22 : 28 };
+  const plotH = narrow ? 230 : 260;
+  const fs = narrow ? 10 : 11;
   const laneH = 13, laneGap = 12;
   const H = M.t + plotH + laneGap + laneH * 3 + laneGap + M.b;
 
@@ -417,11 +430,11 @@ function renderChart({ prices, blocks, periods }, now) {
   for (let v = Math.ceil(lo / step - 1e-9) * step; v <= hi + 1e-9; v += step) {
     svg.append(svgEl("line", { x1: M.l, x2: W - M.r, y1: y(v), y2: y(v),
       stroke: Math.abs(v) < 1e-9 ? "var(--axis)" : "var(--grid)", "stroke-width": 1 }));
-    const t = svgEl("text", { x: M.l - 6, y: y(v) + 4, "text-anchor": "end", "font-size": 11, fill: "var(--text-2)" });
+    const t = svgEl("text", { x: M.l - 4, y: y(v) + 3.5, "text-anchor": "end", "font-size": fs, fill: "var(--text-2)" });
     t.textContent = Math.round(v * 100);
     svg.append(t);
   }
-  const unit = svgEl("text", { x: M.l - 6, y: M.t - 12, "text-anchor": "end", "font-size": 11, fill: "var(--text-2)" });
+  const unit = svgEl("text", { x: M.l - 4, y: M.t - 8, "text-anchor": "end", "font-size": fs, fill: "var(--text-2)" });
   unit.textContent = "ct";
   svg.append(unit);
 
@@ -440,7 +453,7 @@ function renderChart({ prices, blocks, periods }, now) {
     }
     const labelEvery = (+end - +start) > 4 * 86400e3 ? ["12:00"] : ["00:00", "06:00", "12:00", "18:00"];
     if (labelEvery.includes(hm)) {
-      const lab = svgEl("text", { x: x(d), y: H - 8, "text-anchor": "middle", "font-size": 11, fill: "var(--text-2)" });
+      const lab = svgEl("text", { x: x(d), y: H - 7, "text-anchor": "middle", "font-size": fs, fill: "var(--text-2)" });
       lab.textContent = hm === "12:00" ? (narrow ? fWeekday(d) : fDay(d)) : hm.slice(0, 2);
       svg.append(lab);
     }
@@ -450,6 +463,7 @@ function renderChart({ prices, blocks, periods }, now) {
   const clipX = (d) => Math.max(M.l, Math.min(W - M.r, x(d)));
   const phases = (data.cheap_phases || []).map((p) => ({ ...p, s: new Date(p.start), e: new Date(p.end) }));
   const lane = (row, label) => {
+    if (narrow) return;
     const ty = lanesTop + row * laneH + laneH - 2;
     const t = svgEl("text", { x: M.l - 6, y: ty, "text-anchor": "end", "font-size": 10, fill: "var(--text-2)" });
     t.textContent = label;
@@ -480,23 +494,41 @@ function renderChart({ prices, blocks, periods }, now) {
       fill: "var(--block)", opacity: p.name === "noauto" ? 0.55 : 1 }));
   }
 
-  // Preislinien als Stufen, je Quelle ein Pfad
+  // Preislinien als Stufen, je Quelle ein Pfad, darunter eine nach unten auslaufende Fläche
+  const defs = svgEl("defs", {});
+  svg.append(defs);
+  const base = M.t + plotH;
   for (const k of ["estimate", "forecast", "tibber"]) {
-    let d = "";
-    let prevEnd = null;
+    const grad = svgEl("linearGradient", { id: `fill-${k}`, x1: 0, y1: 0, x2: 0, y2: 1 });
+    grad.append(svgEl("stop", { offset: 0, style: `stop-color: var(--s-${k}); stop-opacity: 0.22` }),
+                svgEl("stop", { offset: 1, style: `stop-color: var(--s-${k}); stop-opacity: 0` }));
+    defs.append(grad);
+    let d = "", area = "";
+    let prevEnd = null, runStart = null;
+    const closeRun = () => { if (runStart !== null) area += `L${prevEnd},${base}L${runStart},${base}Z`; runStart = null; };
     for (const p of visible) {
-      if (p.kind !== k) { prevEnd = null; continue; }
+      if (p.kind !== k) { closeRun(); prevEnd = null; continue; }
       const xs = x(Math.max(+p.t, +start)), xe = x(Math.min(+p.t + SLOT_MS, +end)), yy = y(p.total);
-      d += (prevEnd !== null && Math.abs(prevEnd - xs) < 0.5) ? `L${xs},${yy}L${xe},${yy}` : `M${xs},${yy}L${xe},${yy}`;
+      if (prevEnd !== null && Math.abs(prevEnd - xs) < 0.5) {
+        d += `L${xs},${yy}L${xe},${yy}`;
+        area += `L${xs},${yy}L${xe},${yy}`;
+      } else {
+        closeRun();
+        d += `M${xs},${yy}L${xe},${yy}`;
+        area += `M${xs},${yy}L${xe},${yy}`;
+        runStart = xs;
+      }
       prevEnd = xe;
     }
+    closeRun();
+    if (area) svg.append(svgEl("path", { d: area, fill: `url(#fill-${k})`, stroke: "none" }));
     if (d) svg.append(svgEl("path", { d, fill: "none", stroke: `var(--s-${k})`, "stroke-width": 2,
       "stroke-linejoin": "round" }));
   }
 
   // Jetzt-Linie
   svg.append(svgEl("line", { x1: x(now), x2: x(now), y1: M.t, y2: bottom, stroke: "var(--text)", "stroke-width": 1.5 }));
-  const nowLab = svgEl("text", { x: x(now) + 4, y: M.t + 10, "font-size": 11, fill: "var(--text)" });
+  const nowLab = svgEl("text", { x: x(now) + 4, y: M.t + 10, "font-size": fs, fill: "var(--text)" });
   nowLab.textContent = "jetzt";
   svg.append(nowLab);
 
