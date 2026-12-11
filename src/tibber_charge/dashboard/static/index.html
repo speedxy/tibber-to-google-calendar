@@ -182,6 +182,7 @@ details summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
       <span><i class="key-line" style="border-color:var(--s-tibber)"></i>Tibber (fest)</span>
       <span><i class="key-line" style="border-color:var(--s-forecast)"></i>Prognose</span>
       <span><i class="key-line" style="border-color:var(--s-estimate)"></i>Schätzung aus Verlauf</span>
+      <span><i class="key-rect" style="background:var(--s-forecast);opacity:.3"></i>Risikoaufschlag (gestrichelt: erwarteter Preis)</span>
       <span><i class="key-rect" style="background:var(--s-forecast)"></i>Günstige Phase (★ kräftig)</span>
       <span><i class="key-rect" style="background:var(--charge)"></i>Geplantes Laden</span>
       <span><i class="key-rect" style="background:var(--block)"></i>Gesperrt (#nocharge / #noauto)</span>
@@ -423,7 +424,8 @@ function renderChart({ prices, blocks, periods }, now) {
   const visible = prices.filter((x) => +x.t + SLOT_MS > +start && x.t < end);
   if (!visible.length) return;
 
-  let lo = Math.min(...visible.map((x) => x.total));
+  const premium = (p) => p.kind !== "tibber" && p.raw_total != null && p.total - p.raw_total > 0.0005;
+  let lo = Math.min(...visible.map((x) => premium(x) ? x.raw_total : x.total));
   let hi = Math.max(...visible.map((x) => x.total));
   // Linie, keine Balken: die Achse darf über 0 beginnen, sonst wird die Kurve flach.
   lo = lo < 0.05 ? Math.min(0, Math.floor(lo * 20) / 20) : Math.floor((lo - 0.02) * 20) / 20;
@@ -531,6 +533,19 @@ function renderChart({ prices, blocks, periods }, now) {
     }
     closeRun();
     if (area) svg.append(svgEl("path", { d: area, fill: `url(#fill-${k})`, stroke: "none" }));
+    // Risikoaufschlag: Band zwischen erwartetem Preis (gestrichelt) und Planungspreis (Linie)
+    let band = "", rawLine = "", prevRaw = null;
+    for (const p of visible) {
+      if (p.kind !== k || !premium(p)) { prevRaw = null; continue; }
+      const xs = x(Math.max(+p.t, +start)), xe = x(Math.min(+p.t + SLOT_MS, +end));
+      const yt = y(p.total), yr = y(p.raw_total);
+      band += `M${xs},${yt}H${xe}V${yr}H${xs}Z`;
+      rawLine += (prevRaw !== null && Math.abs(prevRaw - xs) < 0.5) ? `L${xs},${yr}L${xe},${yr}` : `M${xs},${yr}L${xe},${yr}`;
+      prevRaw = xe;
+    }
+    if (band) svg.append(svgEl("path", { d: band, fill: `var(--s-${k})`, opacity: 0.18, stroke: "none" }));
+    if (rawLine) svg.append(svgEl("path", { d: rawLine, fill: "none", stroke: `var(--s-${k})`, "stroke-width": 1,
+      "stroke-dasharray": "3 3", opacity: 0.9 }));
     if (d) svg.append(svgEl("path", { d, fill: "none", stroke: `var(--s-${k})`, "stroke-width": 2,
       "stroke-linejoin": "round" }));
   }
@@ -563,8 +578,8 @@ function renderChart({ prices, blocks, periods }, now) {
       el("div", {}, el("strong", {}, ct(p.total, 1)), " ", el("span", { class: "muted" }, KIND_LABEL[p.kind])),
       el("div", { class: "muted" }, `${fDay(p.t)} ${fTime(p.t)}–${fTime(new Date(+p.t + SLOT_MS))}`),
     ];
-    if (p.kind === "estimate" && p.raw_total != null && p.total - p.raw_total > 0.0005) {
-      lines.push(el("div", { class: "muted" }, `inkl. ${ct(p.total - p.raw_total)} Aufschlag`));
+    if (premium(p)) {
+      lines.push(el("div", { class: "muted" }, `erwartet ${ct(p.raw_total, 1)} + ${ct(p.total - p.raw_total, 1)} Risikoaufschlag`));
     }
     if (charging) lines.push(el("div", {}, `Laden geplant (${charging.plan.summary || "Ladeziel"})`));
     const phase = phases.find((q) => q.s <= p.t && p.t < q.e);
