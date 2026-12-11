@@ -39,3 +39,6 @@ charging_log.csv
 # Momentaufnahme fürs Dashboard (jeder Lauf schreibt sie neu)
 dashboard.json
 dashboard.json.tmp.*
+
+# Dauerhaftes Preisarchiv (Statistik im Dashboard)
+price_archive.csv

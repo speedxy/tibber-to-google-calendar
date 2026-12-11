@@ -51,6 +51,10 @@ main { max-width: 1180px; margin: 0 auto; padding: 20px 16px 48px; }
 header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin-bottom: 16px; }
 h1 { font-size: 22px; margin: 0; font-weight: 650; }
 h2 { font-size: 16px; margin: 0 0 12px; font-weight: 650; }
+h3 { font-size: 14px; margin: 16px 0 8px; font-weight: 650; }
+.minichart { position: relative; }
+.minichart svg { display: block; width: 100%; height: auto; }
+.good { color: var(--good); }
 .muted { color: var(--text-2); }
 .small { font-size: 13px; }
 .card {
@@ -156,6 +160,34 @@ details summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
       <div id="plans"></div>
     </section>
   </div>
+
+  <section class="card" aria-labelledby="h-stats">
+    <h2 id="h-stats">Ladeprotokoll und Statistik</h2>
+    <p class="muted small" id="stats-note"></p>
+    <div class="tiles" id="stats-tiles"></div>
+    <div class="cols">
+      <div>
+        <h3>Ladevorgänge</h3>
+        <div class="scroll"><table id="sessions"></table></div>
+      </div>
+      <div>
+        <h3>Monate</h3>
+        <table id="months"></table>
+      </div>
+    </div>
+    <div class="cols">
+      <div>
+        <h3>Preis nach Uhrzeit</h3>
+        <p class="muted small" id="profile-note"></p>
+        <div class="minichart" id="profile"><div class="tooltip"></div></div>
+      </div>
+      <div>
+        <h3>Tagesmittel</h3>
+        <p class="muted small">Ø Preis je Tag, Band = günstigste bis teuerste Stunde.</p>
+        <div class="minichart" id="daily"><div class="tooltip"></div></div>
+      </div>
+    </div>
+  </section>
 </main>
 
 <script>
@@ -546,15 +578,205 @@ function renderPriceTable({ prices }, now) {
   table.append(tb);
 }
 
+let stats = null;
+async function loadStats() {
+  try {
+    const res = await fetch("api/stats", { cache: "no-store" });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || res.statusText);
+    stats = body;
+    renderStats();
+  } catch (e) {
+    document.getElementById("stats-note").textContent = `Statistik nicht lesbar: ${e.message}`;
+  }
+}
+
+const fMonth = (m) => new Date(`${m}-15T12:00:00`).toLocaleDateString("de-DE", { month: "long", year: "numeric" });
+const signedEuro = (v) => v == null ? "–" : (v >= 0 ? euro(v) : `−${euro(-v)}`);
+
+function renderStats() {
+  const t = stats.total;
+  const tiles = document.getElementById("stats-tiles");
+  tiles.replaceChildren();
+  const note = document.getElementById("stats-note");
+  if (!t) {
+    note.textContent = "Noch keine Ladevorgänge im Protokoll.";
+  } else {
+    const since = new Date(t.since);
+    note.textContent = `Seit ${fDay(since)} (Beginn des Ladeprotokolls). Kosten nur Arbeitspreis, ohne Grundgebühr und Tibber-Beitrag.`;
+    tiles.append(
+      tile("Geladen", kwh(t.kwh), `${stats.sessions.length} Ladevorgänge`),
+      tile("Kosten", euro(t.cost), t.unpriced_kwh > 0.05 ? `${kwh(t.unpriced_kwh)} ohne Preis` : ""),
+      tile("Ø Ladepreis", t.avg != null ? ct(t.avg) : "–", "gewichtet nach kWh"),
+      tile("Ø Strompreis", t.market_avg != null ? ct(t.market_avg) : "–", "gleicher Zeitraum, rund um die Uhr"),
+      tile("Ersparnis", signedEuro(t.savings), "gegenüber Laden zum Ø Strompreis"),
+    );
+  }
+
+  const st = document.getElementById("sessions");
+  st.replaceChildren();
+  if (stats.sessions.length) {
+    st.append(el("thead", {}, el("tr", {}, el("th", {}, "Wann"), el("th", { class: "num" }, "kWh"),
+      el("th", { class: "num" }, "Kosten"), el("th", { class: "num" }, "Ø Preis"))));
+    const tb = el("tbody");
+    for (const x of stats.sessions) {
+      const s = new Date(x.start), e = new Date(x.end);
+      tb.append(el("tr", {},
+        el("td", {}, `${fDay(s)} ${fTime(s)}–${fEnd(s, e)}`),
+        el("td", { class: "num" }, x.kwh.toLocaleString("de-DE", { maximumFractionDigits: 1 })),
+        el("td", { class: "num nowrap" }, euro(x.cost)),
+        el("td", { class: "num nowrap" }, x.avg != null ? ct(x.avg) : "–")));
+    }
+    st.append(tb);
+  } else {
+    st.append(el("tbody", {}, el("tr", {}, el("td", { class: "muted" }, "Noch keine Ladevorgänge."))));
+  }
+
+  const mt = document.getElementById("months");
+  mt.replaceChildren(el("thead", {}, el("tr", {}, el("th", {}, "Monat"), el("th", { class: "num" }, "kWh"),
+    el("th", { class: "num" }, "Kosten"), el("th", { class: "num" }, "Ø Laden"),
+    el("th", { class: "num" }, "Ø Strom"), el("th", { class: "num hide-narrow" }, "Ersparnis"))));
+  const mb = el("tbody");
+  for (const m of stats.months) {
+    mb.append(el("tr", {},
+      el("td", {}, fMonth(m.month)),
+      el("td", { class: "num" }, m.kwh ? m.kwh.toLocaleString("de-DE", { maximumFractionDigits: 0 }) : "–"),
+      el("td", { class: "num nowrap" }, m.kwh ? euro(m.cost) : "–"),
+      el("td", { class: "num nowrap" }, m.avg != null ? ct(m.avg) : "–"),
+      el("td", { class: "num nowrap" }, m.market_avg != null ? ct(m.market_avg) : "–"),
+      el("td", { class: "num nowrap hide-narrow" }, signedEuro(m.savings))));
+  }
+  mt.append(mb);
+  if (stats.months.some((m) => m.compare_avg != null && m.market_avg != null && Math.abs(m.compare_avg - m.market_avg) > 0.001)) {
+    mt.append(el("caption", { class: "muted small", style: "caption-side: bottom; text-align: left; padding-top: 6px" },
+      "Ø Strom = ganzer Monat. Die Ersparnis vergleicht nur mit den Tagen, an denen das Ladeprotokoll lief."));
+  }
+
+  document.getElementById("profile-note").textContent =
+    `Ø der letzten ${stats.profile_days} Tage je Stunde. Strich = Ø ganzer Zeitraum.`;
+  barChart(document.getElementById("profile"), stats.profile.map((p) => ({
+    label: String(p.hour).padStart(2, "0"), value: p.avg,
+    tip: [`${ct(p.avg)}`, `${String(p.hour).padStart(2, "0")}–${String((p.hour + 1) % 24).padStart(2, "0")} Uhr`,
+      `günstigste ${ct(p.min)}, teuerste ${ct(p.max)}`],
+  })));
+  bandChart(document.getElementById("daily"), stats.daily.map((d) => ({
+    t: new Date(`${d.date}T12:00:00`), value: d.avg, low: d.min, high: d.max,
+    tip: [`${ct(d.avg)}`, fDay(new Date(`${d.date}T12:00:00`)), `${ct(d.min)} bis ${ct(d.max)}`],
+  })));
+}
+
+function chartFrame(host, n) {
+  host.querySelector("svg")?.remove();
+  const W = Math.max(280, host.clientWidth), H = 180;
+  const M = { l: 34, r: 18, t: 10, b: 22 };
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}` });
+  return { svg, W, H, M };
+}
+
+function yScale(svg, W, M, H, lo, hi) {
+  lo = Math.floor(lo * 20) / 20; hi = Math.ceil(hi * 20) / 20;
+  if (hi - lo < 0.05) hi = lo + 0.05;
+  const plotH = H - M.t - M.b;
+  const y = (v) => M.t + plotH - ((v - lo) / (hi - lo)) * plotH;
+  const step = hi - lo > 0.6 ? 0.2 : (hi - lo > 0.3 ? 0.1 : 0.05);
+  for (let v = Math.ceil(lo / step - 1e-9) * step; v <= hi + 1e-9; v += step) {
+    svg.append(svgEl("line", { x1: M.l, x2: W - M.r, y1: y(v), y2: y(v), stroke: Math.abs(v) < 1e-9 ? "var(--axis)" : "var(--grid)" }));
+    const tx = svgEl("text", { x: M.l - 5, y: y(v) + 4, "text-anchor": "end", "font-size": 10, fill: "var(--text-2)" });
+    tx.textContent = Math.round(v * 100);
+    svg.append(tx);
+  }
+  return y;
+}
+
+function attachTip(host, svg, W, items, pos) {
+  const tip = host.querySelector(".tooltip");
+  const hide = () => { tip.style.display = "none"; items.forEach((it) => it.mark?.setAttribute("opacity", it.baseOpacity ?? 1)); };
+  const show = (i) => {
+    const it = items[i];
+    items.forEach((o, j) => o.mark?.setAttribute("opacity", j === i ? 1 : (o.baseOpacity ?? 1) * 0.6));
+    tip.replaceChildren(el("div", {}, el("strong", {}, it.tip[0])), ...it.tip.slice(1).map((l) => el("div", { class: "muted" }, l)));
+    tip.style.display = "block";
+    const r = svg.getBoundingClientRect(), hr = host.getBoundingClientRect();
+    const [cx, cy] = pos(it);
+    let left = (cx / W) * r.width + 10;
+    if (left + tip.offsetWidth > hr.width) left = (cx / W) * r.width - tip.offsetWidth - 10;
+    tip.style.left = `${Math.max(0, left)}px`;
+    tip.style.top = `${Math.max(0, (cy / (svg.viewBox.baseVal.height)) * r.height - 20)}px`;
+  };
+  svg.addEventListener("pointermove", (e) => {
+    const r = svg.getBoundingClientRect();
+    const px = (e.clientX - r.left) * (W / r.width);
+    let best = 0, bd = Infinity;
+    items.forEach((it, i) => { const d = Math.abs(pos(it)[0] - px); if (d < bd) { bd = d; best = i; } });
+    show(best);
+  });
+  svg.addEventListener("pointerleave", hide);
+}
+
+function barChart(host, items) {
+  const { svg, W, H, M } = chartFrame(host);
+  if (!items.length) return;
+  const vals = items.map((i) => i.value);
+  // Balken stehen auf der Nulllinie, sonst übertreiben sie die Unterschiede.
+  const y = yScale(svg, W, M, H, Math.min(0, ...vals), Math.max(...vals));
+  const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+  const bw = (W - M.l - M.r) / items.length;
+  const base = y(0);
+  items.forEach((it, i) => {
+    const x0 = M.l + i * bw + 1, w = Math.max(2, bw - 2), top = y(it.value);
+    const r = Math.min(4, w / 2);
+    const d = `M${x0},${base}V${top + r}Q${x0},${top} ${x0 + r},${top}H${x0 + w - r}Q${x0 + w},${top} ${x0 + w},${top + r}V${base}Z`;
+    it.mark = svgEl("path", { d, fill: "var(--s-tibber)" });
+    it.x = x0 + w / 2; it.y = top;
+    svg.append(it.mark);
+    if (i % 3 === 0) {
+      const tx = svgEl("text", { x: x0 + w / 2, y: H - 6, "text-anchor": "middle", "font-size": 10, fill: "var(--text-2)" });
+      tx.textContent = it.label;
+      svg.append(tx);
+    }
+  });
+  svg.append(svgEl("line", { x1: M.l, x2: W - M.r, y1: y(mean), y2: y(mean), stroke: "var(--text)", "stroke-width": 1 }));
+  host.append(svg);
+  attachTip(host, svg, W, items, (it) => [it.x, it.y]);
+}
+
+function bandChart(host, items) {
+  const { svg, W, H, M } = chartFrame(host);
+  if (!items.length) return;
+  const y = yScale(svg, W, M, H, Math.min(...items.map((i) => i.low)), Math.max(...items.map((i) => i.high)));
+  const t0 = +items[0].t, t1 = +items[items.length - 1].t || t0 + 1;
+  const x = (t) => M.l + ((+t - t0) / Math.max(1, t1 - t0)) * (W - M.l - M.r);
+  const band = items.map((i) => `${x(i.t)},${y(i.high)}`).join(" ") + " " +
+    [...items].reverse().map((i) => `${x(i.t)},${y(i.low)}`).join(" ");
+  svg.append(svgEl("polygon", { points: band, fill: "var(--s-tibber)", opacity: 0.15 }));
+  svg.append(svgEl("polyline", { points: items.map((i) => `${x(i.t)},${y(i.value)}`).join(" "),
+    fill: "none", stroke: "var(--s-tibber)", "stroke-width": 2, "stroke-linejoin": "round" }));
+  const every = Math.max(1, Math.ceil(items.length / 6));
+  items.forEach((it, i) => {
+    it.x = x(it.t); it.y = y(it.value);
+    if (i % every === 0) {
+      const tx = svgEl("text", { x: it.x, y: H - 6, "text-anchor": "middle", "font-size": 10, fill: "var(--text-2)" });
+      tx.textContent = fmt({ day: "2-digit", month: "2-digit" }).format(it.t);
+      svg.append(tx);
+    }
+  });
+  const dot = svgEl("circle", { r: 4.5, fill: "var(--s-tibber)", stroke: "var(--surface)", "stroke-width": 2, visibility: "hidden" });
+  svg.append(dot);
+  host.append(svg);
+  attachTip(host, svg, W, items, (it) => { dot.setAttribute("cx", it.x); dot.setAttribute("cy", it.y); dot.setAttribute("visibility", "visible"); return [it.x, it.y]; });
+}
+
 document.querySelectorAll(".seg button").forEach((btn) => btn.addEventListener("click", () => {
   range = btn.dataset.range;
   document.querySelectorAll(".seg button").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
   if (data) render();
 }));
 let resizeTimer;
-window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => data && render(), 150); });
+window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (data) render(); if (stats) renderStats(); }, 150); });
 load();
+loadStats();
 setInterval(load, 60 * 1000);
+setInterval(loadStats, 15 * 60 * 1000);
 </script>
 </body>
 </html>

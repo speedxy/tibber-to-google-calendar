@@ -27,7 +27,7 @@ pytest tests/                          # runs the full suite
 pytest tests/test_merger.py -v         # single file
 ```
 
-`tests/conftest.py` injects `src/` into `sys.path`, so no `pip install -e .` needed. Currently 424 tests covering dashboard snapshot + cheap phases + web server (`test_dashboard.py`), quarter-hour price grid (`test_quarter_hours.py`), wallbox metering + actual costs in `#charging` events (`test_metering.py`), multi-calendar charge targets, merger, EpexPredictor provider + fallback, self-learning price mapping, UnifiedPrice, GSI mapping, penalty curve, both Corrently and Open-Meteo providers (with `responses` HTTP mock), forecast cache lifecycle, dynamic levels, calibration logging (record/match/trim + meta-features), manual + Tessie + Tibber vehicle providers, vehicle cache lifecycle, LinearStrategy planning (incl. 15-min sub-slot expansion + partial allocation), charging sync, Tibber + Vorhersage hash-diff sync (incl. orphan-cleanup auch im Steady-State), gcal events pagination, Tibber day-rollover (yesterday-Cache), Home Assistant client (incl. get_state), `_drive_charging` logic, wallbox plug sensor override, config parsing and the Tibber Data API client (PKCE, token refresh, 401 retry).
+`tests/conftest.py` injects `src/` into `sys.path`, so no `pip install -e .` needed. Currently 437 tests covering dashboard snapshot + cheap phases + web server (`test_dashboard.py`), price archive + stats (`test_archive_stats.py`), calendar outage push (`test_calendar_health.py`), quarter-hour price grid (`test_quarter_hours.py`), wallbox metering + actual costs in `#charging` events (`test_metering.py`), multi-calendar charge targets, merger, EpexPredictor provider + fallback, self-learning price mapping, UnifiedPrice, GSI mapping, penalty curve, both Corrently and Open-Meteo providers (with `responses` HTTP mock), forecast cache lifecycle, dynamic levels, calibration logging (record/match/trim + meta-features), manual + Tessie + Tibber vehicle providers, vehicle cache lifecycle, LinearStrategy planning (incl. 15-min sub-slot expansion + partial allocation), charging sync, Tibber + Vorhersage hash-diff sync (incl. orphan-cleanup auch im Steady-State), gcal events pagination, Tibber day-rollover (yesterday-Cache), Home Assistant client (incl. get_state), `_drive_charging` logic, wallbox plug sensor override, config parsing and the Tibber Data API client (PKCE, token refresh, 401 retry).
 
 ## Repo layout
 
@@ -55,6 +55,7 @@ src/tibber_charge/
     types.py                    # UnifiedPrice (Tibber + Forecast einheitlich)
     slots.py                    # Viertelstunden-Raster: slot_key(), expand_to_slots(), price_durations(), tibber_slot_prices()
     merger.py                   # unified_prices() — Tibber wins on overlap
+    archive.py                  # price_archive.csv: dauerhaftes Preisarchiv für die Statistik
     estimate.py                 # estimate_prices(): Schätzpreise hinter dem Preisfenster aus dem Tibber-Verlauf
     mapping.py                  # fit_mapping()/apply_mapping() — selbstlernende Umrechnung Prognose → Tibber-Preis
     forecast/
@@ -74,6 +75,7 @@ src/tibber_charge/
     cache.py                    # fetch_status_with_cache mit Backoff
   dashboard/
     snapshot.py                 # build_snapshot()/write_snapshot() → dashboard.json, cheap_phases()
+    stats.py                    # build_stats(): Ladevorgänge, Monate, Ersparnis, Preisprofil (aus CSVs)
     server.py                   # ThreadingHTTPServer (stdlib): / + /api/snapshot, optional Basic Auth
     static/index.html           # Dashboard-Seite, Diagramm als handgebautes SVG
   routing.py                    # distance_km() — Termin-Ort → Straßen-km (Nominatim + OSRM, gecacht in state.routing)
@@ -348,7 +350,9 @@ Webseite im Heimnetz statt Kalendersuche nach günstigen Zeiten. Zwei Teile:
 - **Günstige Phasen** (`cheap_phases`): Viertelstunden ab jetzt mit Preis ≤ min(25-%-Quantil, Median − 0,5 ct) aller kommenden Preise; teurere Lücken bis 2 Viertelstunden werden überbrückt, Phasen unter 30 min fallen weg, die drei mit dem niedrigsten Ø-Preis bekommen `best`. Die Median-Bedingung verhindert, dass bei fast flachen Preisen alles „günstig“ ist (das Quantil allein lag dann auf dem Normalpreis). Quelle der Phase = unsicherste enthaltene (Tibber < Prognose < Schätzung).
 - **Webserver** (`dashboard.py` → `dashboard/server.py`): nur Standardbibliothek, liefert `/` und `/api/snapshot`, sonst 404 (keine Dateiauslieferung aus dem Repo). Optional Basic Auth über `DASHBOARD.password`. Die Seite rendert das Diagramm selbst als SVG (keine CDN-/Fremdbibliotheken) und lädt jede Minute neu. Referenz-Setup: systemd-Benutzerdienst `tibber-dashboard.service`, Port 8130.
 
-Geplant (siehe Gespräch 2026-12-11): Stufe 2 Ladeprotokoll + Statistik (Ø Ladepreis gegenüber Ø Strompreis, dauerhaftes Preisarchiv, weil `state.json` wegwerfbar ist), Stufe 3 Aktionen, die `#charge`/`#nocharge`-Termine im Kalender anlegen, statt eine zweite Steuerung zu bauen.
+- **Statistik** (`/api/stats`, `dashboard/stats.py`): aus `charging_log.csv` (Viertelstunden aufsummiert, Ladevorgang endet nach > 30 min Pause, unter 0,1 kWh = Rauschen) und `price_archive.csv`. „Ø Strompreis“ = zeitgewichteter Mittelwert aller Tibber-Preise; die Ersparnis (`(Ø Strom − Ø Laden) × kWh mit Preis`) vergleicht nur mit Tagen ab Beginn des Ladeprotokolls, sonst blähte ein teurer Monatsanfang sie auf (Dezember 2026: 8,85 € statt 2,52 €). Grundgebühr/Tibber-Beitrag nicht enthalten. Zwischengespeichert nach mtime der beiden Dateien.
+- **Preisarchiv** (`prices/archive.py`, `price_archive.csv`, gitignored): `main._archive_prices` hängt jeden Lauf Tibber-Preise an, die neuer sind als der letzte Eintrag (Spalten start, total, minutes). Fehlt die Datei oder klafft eine Lücke vor dem ersten Tibber-Preis, holt `recent_prices` den Stundenverlauf. Tibber liefert höchstens 744 Stunden (`range(last: N)` mit N = 8760 oder 20000 → 744, geprüft 2026-12-11), älteres ist nicht nachholbar.
+- **Kalender-Ausfall** (`main._track_calendar_health`, `state.health`): Ist der Kalender nicht lesbar (CalendarUnavailable oder Anmeldung fehlgeschlagen), merkt sich der State den Beginn; ab `CALENDAR_ALERT_AFTER` (2 h) einmal Push über `HOMEASSISTANT.notify_service`, bei Erholung Entwarnung. Grund: 08.–11.12.2026 war der Kalender wegen fehlender IPv6-Verbindung des Servers nicht lesbar, drei Tage ohne Neuplanung, nur im cron.log sichtbar. Fehlgeschlagener Push wird im nächsten Lauf wiederholt.
 
 ## Conventions
 

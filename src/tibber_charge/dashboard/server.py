@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import hmac
+import json
 import logging
 import os
 from http import HTTPStatus
@@ -15,6 +16,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from tibber_charge.config import DashboardConfig
 from tibber_charge.dashboard.snapshot import SNAPSHOT_FILE
+from tibber_charge.dashboard.stats import cached_stats
+from tibber_charge.localtime import now_local
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
@@ -89,6 +92,15 @@ def make_handler(base_dir: str, password: str | None):
                     )
                     return
                 self._send(HTTPStatus.OK, body, "application/json")
+            elif path == "/api/stats":
+                try:
+                    stats = cached_stats(base_dir, now_local())
+                except Exception as e:  # noqa: BLE001 — Seite soll trotzdem laden
+                    logging.exception("Statistik fehlgeschlagen")
+                    self._send(HTTPStatus.INTERNAL_SERVER_ERROR,
+                               json.dumps({"error": str(e)}).encode(), "application/json")
+                    return
+                self._send(HTTPStatus.OK, json.dumps(stats).encode(), "application/json")
             else:
                 self._send(HTTPStatus.NOT_FOUND, b"Nicht gefunden", "text/plain; charset=utf-8")
 

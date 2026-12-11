@@ -47,6 +47,7 @@ from tibber_charge.prices.types import UnifiedPrice
 from tibber_charge.routing import distance_km, prune_cache
 from tibber_charge.vehicle.base import VehicleStatus
 from tibber_charge.vehicle.cache import fetch_status_with_cache
+from tibber_charge.prices.archive import needs_history, update_archive
 from tibber_charge.dashboard.snapshot import build_snapshot, write_snapshot
 from tibber_charge.state import CalendarEventsCache, load_state, save_state, state_lock
 from tibber_charge.tibber.cache import fetch_with_cache
@@ -547,6 +548,8 @@ def _run_locked(base_dir: str, config) -> None:
     else:
         logging.info("🚗 Kein Fahrzeug-Status verfügbar.")
 
+    _archive_prices(base_dir, config, state, tibber_prices, now)
+
     # State-Stand immer sichern (Backoff, Timestamps, Cache)
     save_state(base_dir, state)
 
@@ -673,6 +676,18 @@ def _run_locked(base_dir: str, config) -> None:
     save_state(base_dir, state)
 
     logging.info("Skript abgeschlossen.")
+
+
+def _archive_prices(base_dir: str, config, state, tibber_prices: list[dict], now: datetime) -> None:
+    """Tibber-Preise ins dauerhafte Preisarchiv (Dashboard-Statistik). Fehler stoppen den Lauf nicht."""
+    try:
+        history = (
+            recent_prices(state, config.tibber_api_key, now)
+            if needs_history(base_dir, tibber_prices) else []
+        )
+        update_archive(base_dir, tibber_prices, history)
+    except Exception as e:  # noqa: BLE001 — Statistik ist zweitrangig
+        logging.warning(f"⚠️ Preisarchiv nicht aktualisiert: {e}")
 
 
 def _track_calendar_health(config, state, error: str | None, now: datetime) -> None:

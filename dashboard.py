@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(_HERE, "src"))
 
 from tibber_charge.config import load_config  # noqa: E402
 from tibber_charge.dashboard.server import serve  # noqa: E402
+from tibber_charge.localtime import set_timezone  # noqa: E402
 
 
 def main() -> None:
@@ -24,7 +25,9 @@ def main() -> None:
         level=logging.DEBUG if args.debug else logging.WARNING,
         format="%(asctime)s - %(levelname)s - %(message)s",
     )
-    config = load_config(_HERE).dashboard
+    full = load_config(_HERE)
+    set_timezone(full.timezone)
+    config = full.dashboard
     if args.port or args.host:
         from dataclasses import replace
         config = replace(config, port=args.port or config.port, host=args.host or config.host)
