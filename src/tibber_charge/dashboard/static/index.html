@@ -593,10 +593,19 @@ function renderChart({ prices, blocks, periods }, now) {
     tip.style.display = "block";
     const hostR = host.getBoundingClientRect();
     const left = (cx / W) * r.width + (r.left - hostR.left);
-    const tw = tip.offsetWidth;
-    tip.style.left = `${Math.min(Math.max(0, left + 12), hostR.width - tw)}px`;
-    if (left + 12 + tw > hostR.width) tip.style.left = `${Math.max(0, left - tw - 12)}px`;
-    tip.style.top = `${(y(shown(p)) / H) * r.height - 10}px`;
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    const py = (y(shown(p)) / H) * r.height + (r.top - hostR.top);
+    const gap = 14;
+    if (left + gap + tw <= hostR.width) {          // rechts neben den Punkt
+      tip.style.left = `${left + gap}px`;
+      tip.style.top = `${py - 10}px`;
+    } else if (left - gap - tw >= 0) {             // links neben den Punkt
+      tip.style.left = `${left - gap - tw}px`;
+      tip.style.top = `${py - 10}px`;
+    } else {                                       // schmal (Handy): über den Punkt, sonst darunter
+      tip.style.left = `${Math.min(Math.max(0, left - tw / 2), hostR.width - tw)}px`;
+      tip.style.top = `${py - gap - th >= 0 ? py - gap - th : py + gap}px`;
+    }
   };
   const hide = () => {
     tip.style.display = "none";
