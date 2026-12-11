@@ -31,7 +31,9 @@ def main() -> None:
     if args.port or args.host:
         from dataclasses import replace
         config = replace(config, port=args.port or config.port, host=args.host or config.host)
-    serve(_HERE, config)
+    # Ladeziele liest das Skript aus target_calendar_ids (leer: GOOGLE_CALENDAR_ID).
+    calendar_id = full.charging.targets_or(full.google_calendar_id)[0]
+    serve(_HERE, config, calendar_id)
 
 
 if __name__ == "__main__":

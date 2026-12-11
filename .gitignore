@@ -42,3 +42,7 @@ dashboard.json.tmp.*
 
 # Dauerhaftes Preisarchiv (Statistik im Dashboard)
 price_archive.csv
+
+# Im Dashboard angelegte Termine
+dashboard_actions.json
+dashboard_actions.json.tmp.*

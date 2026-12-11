@@ -146,3 +146,130 @@ def test_passwortschutz(dashboard):
 
 def test_config_default_ohne_block():
     assert DashboardConfig().port == 8130
+
+
+# --- Aktionen ---------------------------------------------------------------
+
+from tibber_charge.dashboard import actions  # noqa: E402
+
+
+def test_aktion_ladeziel_wird_geprueft():
+    kind, start, end, title = actions.build_event(
+        {"type": "charge", "soc": "80", "deadline": (NOW + timedelta(hours=5)).isoformat()}, NOW)
+    assert (kind, title) == ("charge", "80% #charge")
+    assert end - start == timedelta(minutes=15)
+    for bad in (
+        {"type": "charge", "soc": 0, "deadline": (NOW + timedelta(hours=5)).isoformat()},
+        {"type": "charge", "soc": 80, "deadline": (NOW - timedelta(hours=1)).isoformat()},
+        {"type": "charge", "soc": 80, "deadline": "2026-12-12T10:00"},   # ohne Zeitzone
+        {"type": "nocharge", "start": NOW.isoformat(), "end": NOW.isoformat()},
+        {"type": "noauto", "start": NOW.isoformat(), "end": (NOW + timedelta(days=40)).isoformat()},
+        {"type": "nocharge", "start": (NOW + timedelta(days=70)).isoformat(),
+         "end": (NOW + timedelta(days=71)).isoformat()},
+        {"type": "loeschen"},
+    ):
+        with pytest.raises(actions.ActionError):
+            actions.build_event(bad, NOW)
+
+
+def test_aktion_anlegen_und_nur_eigene_loeschen(tmp_path):
+    base = str(tmp_path)
+    created = []
+
+    def fake_create(start, end, title, calendar_id, creds, description=""):
+        created.append((title, calendar_id))
+        return "evt-1"
+
+    entry = actions.create(base, "kal", object(), {
+        "type": "nocharge", "start": (NOW + timedelta(hours=1)).isoformat(),
+        "end": (NOW + timedelta(hours=3)).isoformat(),
+    }, NOW, fake_create)
+    assert created == [("Nicht laden #nocharge", "kal")]
+    assert [a["id"] for a in actions.current_actions(base, NOW)] == ["evt-1"]
+
+    deleted = []
+    with pytest.raises(actions.ActionError):
+        actions.delete(base, object(), "fremder-termin", lambda *a: deleted.append(a) or True)
+    assert deleted == []
+    actions.delete(base, object(), entry["id"], lambda cal, creds, eid: deleted.append((cal, eid)) or True)
+    assert deleted == [("kal", "evt-1")]
+    assert actions.current_actions(base, NOW) == []
+
+
+def test_alte_aktionen_fallen_aus_der_liste(tmp_path):
+    base = str(tmp_path)
+    actions.save_actions(base, [
+        {"id": "alt", "start": (NOW - timedelta(days=3)).isoformat(), "end": (NOW - timedelta(days=2)).isoformat()},
+        {"id": "neu", "start": (NOW + timedelta(days=1)).isoformat(), "end": (NOW + timedelta(days=2)).isoformat()},
+    ])
+    assert [a["id"] for a in actions.current_actions(base, NOW)] == ["neu"]
+    assert [a["id"] for a in actions.load_actions(base)] == ["neu"]
+
+
+def _post(url, payload, password="geheim", origin=None, content_type="application/json"):
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST")
+    req.add_header("Content-Type", content_type)
+    if password:
+        req.add_header("Authorization", "Basic " + base64.b64encode(f"x:{password}".encode()).decode())
+    if origin:
+        req.add_header("Origin", origin)
+    with urllib.request.urlopen(req, timeout=5) as res:
+        return res.status, json.loads(res.read())
+
+
+@pytest.fixture
+def action_server(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "_creds", lambda base_dir: object())
+    monkeypatch.setattr(server, "create_event", lambda *a, **kw: "evt-9")
+    monkeypatch.setattr(server, "delete_event_by_id", lambda *a: True)
+    runs = []
+    monkeypatch.setattr(actions, "trigger_run", lambda base_dir: runs.append(base_dir))
+    httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(str(tmp_path), "geheim", "kal"))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{httpd.server_address[1]}"
+    yield url, runs
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def _future_payload():
+    start = datetime.now(timezone.utc) + timedelta(hours=2)
+    return {"type": "noauto", "start": start.isoformat(), "end": (start + timedelta(hours=4)).isoformat()}
+
+
+def test_post_legt_an_und_startet_planung(action_server):
+    url, runs = action_server
+    status, body = _post(url + "/api/actions", _future_payload(), origin=url)
+    assert status == 200 and body["id"] == "evt-9" and body["title"] == "Auto-Planung aus #noauto"
+    assert len(runs) == 1
+    status, body = _post(url + "/api/actions/delete", {"id": "evt-9"}, origin=url)
+    assert status == 200 and len(runs) == 2
+
+
+@pytest.mark.parametrize("kwargs,code", [
+    ({"password": None}, 401),
+    ({"origin": "http://boese.example"}, 403),
+    ({"content_type": "text/plain"}, 403),
+])
+def test_post_schutz(action_server, kwargs, code):
+    url, runs = action_server
+    with pytest.raises(urllib.error.HTTPError) as err:
+        _post(url + "/api/actions", _future_payload(), **kwargs)
+    assert err.value.code == code
+    assert runs == []
+
+
+def test_post_ohne_passwort_konfiguriert_verboten(dashboard):
+    start, _ = dashboard
+    url = start(password=None)
+    with pytest.raises(urllib.error.HTTPError) as err:
+        _post(url + "/api/actions", _future_payload(), password=None)
+    assert err.value.code == 403
+
+
+def test_post_ungueltige_eingabe_400(action_server):
+    url, runs = action_server
+    with pytest.raises(urllib.error.HTTPError) as err:
+        _post(url + "/api/actions", {"type": "charge", "soc": 500, "deadline": "x"})
+    assert err.value.code == 400
+    assert runs == []

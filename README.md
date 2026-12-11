@@ -512,6 +512,10 @@ Eine Übersicht im Browser, damit man für günstige Zeiten nicht den Kalender d
 * **Günstige Phasen**: Zeiträume im günstigsten Viertel der kommenden Preise, mit Ø-Preis und Quelle. ★ markiert die drei günstigsten.
 * **Status**: Akkustand, Stecker, Wallbox, aktueller Preis, nächstes Laden und Plankosten.
 * **Ladeziele** mit ihren Ladezeiten und Kosten.
+* **Laden steuern**: Ladeziel („80 % bis Sa 07:00“), Sperrzeit („hier nicht laden“) oder Pause der Auto-Planung anlegen, auch per Mausauswahl im Diagramm oder „Hier laden“ an einer günstigen Phase. Das Dashboard legt dafür `#charge`-, `#nocharge`- bzw. `#noauto`-Termine im Kalender an und stößt sofort einen Planungslauf an. Löschen kann es nur Termine, die es selbst angelegt hat. Aktionen gibt es nur mit `DASHBOARD.password`.
+* **Ladeprotokoll und Statistik**: Ladevorgänge mit kWh, Kosten und Ø Preis, Monate, Ersparnis gegenüber dem Ø Strompreis derselben Tage, Preis nach Uhrzeit und Tagesmittel. Dafür führt das Skript ein dauerhaftes Preisarchiv (`price_archive.csv`); Tibber liefert rückwirkend höchstens 31 Tage.
+
+Ist der Kalender länger als 2 Stunden nicht lesbar (dann plant das Skript nicht neu), kommt eine Push-Nachricht über `HOMEASSISTANT.notify_service` und das Dashboard zeigt es oben an.
 
 Jeder Cron-Lauf schreibt dafür `dashboard.json` (Preise, Pläne, Zeiträume, wie der Planer sie gerechnet hat). Der Webserver liest nur diese Datei, nutzt nur die Python-Standardbibliothek und hält keinen Lock.
 
@@ -689,7 +693,9 @@ src/tibber_charge/
     homeassistant.py                # HA-REST-Client
   dashboard/
     snapshot.py                     # dashboard.json je Lauf + günstige Phasen
-    server.py                       # Webserver (Standardbibliothek) für Seite + /api/snapshot
+    server.py                       # Webserver (Standardbibliothek): Seite, /api/snapshot, /api/stats, /api/actions
+    stats.py                        # Ladeprotokoll- und Preisstatistik
+    actions.py                      # Termine aus dem Dashboard anlegen/löschen
     static/index.html               # Dashboard-Seite (Diagramm in SVG, ohne Fremdbibliotheken)
 dashboard.py                        # Startet das Dashboard
 scripts/

@@ -53,6 +53,26 @@ h1 { font-size: 22px; margin: 0; font-weight: 650; }
 h2 { font-size: 16px; margin: 0 0 12px; font-weight: 650; }
 h3 { font-size: 14px; margin: 16px 0 8px; font-weight: 650; }
 .minichart { position: relative; }
+.forms { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px 20px; }
+.action-form { display: flex; flex-direction: column; gap: 8px; }
+.action-form h3 { margin: 8px 0 0; }
+.action-form label { display: flex; flex-direction: column; gap: 3px; font-size: 13px; color: var(--text-2); }
+.action-form .field { display: flex; align-items: center; gap: 6px; color: var(--text); }
+input { font: inherit; padding: 6px 8px; border: 1px solid var(--axis); border-radius: 6px; background: var(--surface); color: var(--text); }
+input[type=number] { width: 80px; }
+button.primary, .action-form button {
+  font: inherit; padding: 7px 12px; border-radius: 8px; border: 0; cursor: pointer;
+  background: var(--text); color: var(--surface); align-self: flex-start;
+}
+button.link { font: inherit; font-size: 13px; background: none; border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; color: var(--text); cursor: pointer; }
+button:disabled { opacity: 0.5; cursor: default; }
+#action-msg:not(:empty) { padding: 8px 12px; border-radius: 8px; margin-bottom: 8px; background: var(--page); }
+#action-msg.error { color: var(--critical); }
+.action-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--grid); }
+.selection-bar { display: none; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; font-size: 13px; }
+.selection-bar.on { display: flex; }
+.phase-sub { display: flex; gap: 10px; align-items: center; margin-top: 2px; }
+.phase-sub button.link { padding: 0 6px; font-size: 12px; white-space: nowrap; }
 .minichart svg { display: block; width: 100%; height: auto; }
 .good { color: var(--good); }
 .muted { color: var(--text-2); }
@@ -143,6 +163,13 @@ details summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
       <span><i class="key-rect" style="background:var(--block)"></i>Gesperrt (#nocharge / #noauto)</span>
     </div>
     <div id="chart"><div class="tooltip" id="tip"></div></div>
+    <div class="selection-bar" id="selection-bar">
+      <strong id="selection-text"></strong>
+      <button type="button" class="link" data-sel="charge">Hier laden …</button>
+      <button type="button" class="link" data-sel="nocharge">Hier nicht laden …</button>
+      <button type="button" class="link" data-sel="noauto">Auto-Planung hier aus …</button>
+      <button type="button" class="link" data-sel="clear">Auswahl aufheben</button>
+    </div>
     <details>
       <summary>Preise als Tabelle</summary>
       <div class="scroll"><table id="price-table"></table></div>
@@ -160,6 +187,37 @@ details summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
       <div id="plans"></div>
     </section>
   </div>
+
+  <section class="card" aria-labelledby="h-actions" id="actions-card">
+    <h2 id="h-actions">Laden steuern</h2>
+    <p class="muted small">Legt Termine im Kalender an, die Planung rechnet danach sofort neu. Im Diagramm lässt sich ein Zeitraum mit der Maus aufziehen.</p>
+    <div id="action-msg" class="small" role="status" aria-live="polite"></div>
+    <div class="forms">
+      <form id="f-charge" class="action-form">
+        <h3>Laden bis</h3>
+        <label>Akkustand <span class="field"><input name="soc" type="number" min="1" max="100" value="80" required> %</span></label>
+        <label>bis <input name="deadline" type="datetime-local" required></label>
+        <button type="submit">Ladeziel anlegen</button>
+        <p class="muted small">Lädt bis dahin zu den günstigsten Preisen auf den Akkustand.</p>
+      </form>
+      <form id="f-nocharge" class="action-form" data-type="nocharge">
+        <h3>Nicht laden</h3>
+        <label>von <input name="start" type="datetime-local" required></label>
+        <label>bis <input name="end" type="datetime-local" required></label>
+        <button type="submit">Sperrzeit anlegen</button>
+        <p class="muted small">In dieser Zeit wird gar nicht geladen.</p>
+      </form>
+      <form id="f-noauto" class="action-form" data-type="noauto">
+        <h3>Auto-Planung aus</h3>
+        <label>von <input name="start" type="datetime-local" required></label>
+        <label>bis <input name="end" type="datetime-local" required></label>
+        <button type="submit">Pause anlegen</button>
+        <p class="muted small">Nur Ladeziele laden, kein Auffüllen (z. B. Urlaub). Außergewöhnlich günstige Preise bleiben frei.</p>
+      </form>
+    </div>
+    <h3>Im Dashboard angelegt</h3>
+    <div id="actions-list" class="small"></div>
+  </section>
 
   <section class="card" aria-labelledby="h-stats">
     <h2 id="h-stats">Ladeprotokoll und Statistik</h2>
@@ -479,7 +537,43 @@ function renderChart({ prices, blocks, periods }, now) {
     cross.setAttribute("visibility", "hidden");
     dot.setAttribute("visibility", "hidden");
   };
-  hit.addEventListener("pointermove", (e) => show(e.clientX));
+  const timeAt = (clientX) => {
+    const r = svg.getBoundingClientRect();
+    const px = (clientX - r.left) * (W / r.width);
+    const t = +start + ((px - M.l) / (W - M.l - M.r)) * (+end - +start);
+    return Math.round(t / SLOT_MS) * SLOT_MS;
+  };
+  const selRect = svgEl("rect", { y: M.t, height: plotH, fill: "var(--s-tibber)", opacity: 0.15, visibility: "hidden" });
+  svg.insertBefore(selRect, hit);
+  const drawSel = () => {
+    if (!selection || selection.e <= start || selection.s >= end) { selRect.setAttribute("visibility", "hidden"); return; }
+    const x1 = clipX(selection.s), x2 = clipX(selection.e);
+    selRect.setAttribute("x", x1); selRect.setAttribute("width", Math.max(1, x2 - x1));
+    selRect.setAttribute("visibility", "visible");
+  };
+  drawSel();
+  let dragFrom = null;
+  hit.addEventListener("pointerdown", (e) => {
+    if (e.pointerType !== "mouse" || !actionsEnabled) return;
+    dragFrom = timeAt(e.clientX);
+    hit.setPointerCapture(e.pointerId);
+  });
+  hit.addEventListener("pointerup", (e) => {
+    if (dragFrom === null) return;
+    const to = timeAt(e.clientX);
+    if (Math.abs(to - dragFrom) >= SLOT_MS) {
+      setSelection(new Date(Math.min(dragFrom, to)), new Date(Math.max(dragFrom, to)));
+    }
+    dragFrom = null;
+  });
+  hit.addEventListener("pointermove", (e) => {
+    show(e.clientX);
+    if (dragFrom !== null) {
+      const to = timeAt(e.clientX);
+      selection = { s: new Date(Math.min(dragFrom, to)), e: new Date(Math.max(dragFrom, to)) };
+      drawSel();
+    }
+  });
   hit.addEventListener("pointerdown", (e) => show(e.clientX));
   hit.addEventListener("pointerleave", hide);
   let focusT = +now;
@@ -515,7 +609,8 @@ function renderPhases(now) {
     const narrow = window.innerWidth < 560;
     const k = kind(p.source);
     tb.append(el("tr", { class: p.best ? "best" : "" },
-      el("td", {}, `${narrow ? fWeekday(p.s) : fDay(p.s)} ${fTime(p.s)}–${fEnd(p.s, p.e)}`, el("div", { class: "muted small" }, relative(p.s, now))),
+      el("td", {}, `${narrow ? fWeekday(p.s) : fDay(p.s)} ${fTime(p.s)}–${fEnd(p.s, p.e)}`,
+        el("div", { class: "muted small phase-sub" }, relative(p.s, now), hereButton(p.s, p.e))),
       el("td", { class: "nowrap" }, dur),
       el("td", { class: "num nowrap" }, ct(p.avg)),
       el("td", { class: "num hide-narrow" }, ct(p.min)),
@@ -576,6 +671,129 @@ function renderPriceTable({ prices }, now) {
       el("td", { class: "num" }, ct(p.total)), el("td", {}, KIND_LABEL[p.kind])));
   }
   table.append(tb);
+}
+
+let actionsEnabled = false;
+let selection = null;
+
+// datetime-local arbeitet in Browserzeit; angezeigt wird in der Zeitzone des Dashboards.
+// Für ein Heimnetz-Dashboard sind beide gleich.
+const toLocalInput = (d) => {
+  const z = new Date(+d - d.getTimezoneOffset() * 60000);
+  return z.toISOString().slice(0, 16);
+};
+const fromLocalInput = (v) => new Date(v).toISOString();
+
+function setSelection(s, e) {
+  selection = { s, e };
+  document.getElementById("selection-text").textContent = `Auswahl: ${fDay(s)} ${fTime(s)}–${fEnd(s, e)}`;
+  document.getElementById("selection-bar").classList.add("on");
+  if (data) render();
+}
+
+function prefill(type, s, e) {
+  const form = document.getElementById(`f-${type}`);
+  if (type === "charge") {
+    form.deadline.value = toLocalInput(e);
+    form.soc.focus();
+  } else {
+    form.start.value = toLocalInput(s);
+    form.end.value = toLocalInput(e);
+    form.querySelector("button").focus();
+  }
+  form.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+function hereButton(s, e) {
+  const b = el("button", { type: "button", class: "link", title: "Ladeziel zum Ende dieser Phase vorbereiten" }, "Hier laden");
+  b.disabled = !actionsEnabled;
+  b.addEventListener("click", () => { setSelection(s, e); prefill("charge", s, e); });
+  return b;
+}
+
+document.querySelectorAll("#selection-bar button").forEach((b) => b.addEventListener("click", () => {
+  if (b.dataset.sel === "clear") {
+    selection = null;
+    document.getElementById("selection-bar").classList.remove("on");
+    if (data) render();
+  } else if (selection) {
+    prefill(b.dataset.sel, selection.s, selection.e);
+  }
+}));
+
+function message(text, error = false) {
+  const m = document.getElementById("action-msg");
+  m.textContent = text;
+  m.className = error ? "small error" : "small";
+}
+
+async function post(url, payload) {
+  const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || res.statusText);
+  return body;
+}
+
+function afterChange(text) {
+  message(`${text} Die Planung rechnet neu, das Diagramm aktualisiert sich gleich.`);
+  loadActions();
+  setTimeout(load, 15000);
+  setTimeout(load, 45000);
+  setTimeout(load, 90000);
+}
+
+for (const form of document.querySelectorAll(".action-form")) {
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const button = form.querySelector("button");
+    button.disabled = true;
+    try {
+      let payload;
+      if (form.id === "f-charge") {
+        payload = { type: "charge", soc: Number(form.soc.value), deadline: fromLocalInput(form.deadline.value) };
+      } else {
+        payload = { type: form.dataset.type, start: fromLocalInput(form.start.value), end: fromLocalInput(form.end.value) };
+      }
+      const entry = await post("api/actions", payload);
+      afterChange(`„${entry.title}“ angelegt.`);
+    } catch (e) {
+      message(`Nicht angelegt: ${e.message}`, true);
+    } finally {
+      button.disabled = !actionsEnabled;
+    }
+  });
+}
+
+async function loadActions() {
+  try {
+    const res = await fetch("api/actions", { cache: "no-store" });
+    const body = await res.json();
+    actionsEnabled = body.enabled;
+    document.querySelectorAll(".action-form button").forEach((b) => { b.disabled = !actionsEnabled; });
+    if (!actionsEnabled) message("Aktionen sind aus: Dafür braucht das Dashboard ein Passwort (DASHBOARD.password).", true);
+    const list = document.getElementById("actions-list");
+    list.replaceChildren();
+    if (!body.actions.length) list.append(el("p", { class: "muted" }, "Keine."));
+    for (const a of body.actions) {
+      const s = new Date(a.start), e = new Date(a.end);
+      const when = a.type === "charge" ? `bis ${fDayTime(s)}` : `${fDay(s)} ${fTime(s)}–${fEnd(s, e)}`;
+      const del = el("button", { type: "button", class: "link" }, "Löschen");
+      del.addEventListener("click", async () => {
+        del.disabled = true;
+        try {
+          await post("api/actions/delete", { id: a.id });
+          afterChange(`„${a.title}“ gelöscht.`);
+        } catch (err) {
+          message(`Nicht gelöscht: ${err.message}`, true);
+          del.disabled = false;
+        }
+      });
+      list.append(el("div", { class: "action-row" }, el("span", {}, el("strong", {}, a.title), ` · ${when}`), del));
+    }
+    if (data) renderPhases(new Date());
+  } catch (e) {
+    message(`Aktionen nicht lesbar: ${e.message}`, true);
+  }
 }
 
 let stats = null;
@@ -775,6 +993,7 @@ let resizeTimer;
 window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (data) render(); if (stats) renderStats(); }, 150); });
 load();
 loadStats();
+loadActions();
 setInterval(load, 60 * 1000);
 setInterval(loadStats, 15 * 60 * 1000);
 </script>
