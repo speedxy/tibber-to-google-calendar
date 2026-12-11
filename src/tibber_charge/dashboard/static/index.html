@@ -59,6 +59,7 @@ h2 { font-size: 16px; margin: 0 0 12px; font-weight: 650; }
 }
 .notice { background: var(--warning-bg); border-radius: 8px; padding: 8px 12px; margin-bottom: 16px; }
 .notice:empty { display: none; }
+.notice { border-left: 4px solid var(--critical); font-weight: 500; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 16px; }
 .tile { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
 .tile .label { font-size: 13px; color: var(--text-2); }
@@ -231,12 +232,17 @@ function render() {
   const now = new Date();
   const generated = new Date(data.generated_at);
   const age = (now - generated) / 60000;
-  document.getElementById("stand").textContent =
-    `Stand ${fDayTime(generated)}${data.replanned ? "" : " · Kalender nicht lesbar, letzter Plan"}`;
+  document.getElementById("stand").textContent = `Stand ${fDayTime(generated)}`;
   const notes = [];
+  const health = data.health || {};
+  if (!data.replanned) {
+    const since = health.calendar_failing_since ? ` seit ${fDayTime(new Date(health.calendar_failing_since))}` : "";
+    const err = health.calendar_last_error ? ` (${health.calendar_last_error})` : "";
+    notes.push(`⚠️ Kalender nicht lesbar${since}${err}. Es wird nicht neu geplant, der letzte Plan gilt weiter.`);
+  }
   if (age > 35) notes.push(`Die Daten sind ${Math.round(age)} Minuten alt. Läuft der Cron-Job?`);
   if (data.tibber && data.tibber.last_error) notes.push(`Tibber: ${data.tibber.last_error}`);
-  document.getElementById("notice").textContent = notes.join(" ");
+  document.getElementById("notice").replaceChildren(...notes.map((n) => el("div", {}, n)));
 
   const p = prepared();
   renderTiles(p, now);

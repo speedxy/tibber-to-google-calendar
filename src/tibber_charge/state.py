@@ -97,6 +97,19 @@ class EnergyState:
 
 
 @dataclass
+class HealthState:
+    """Ausfälle, die man sonst nur im cron.log sähe.
+
+    `calendar_failing_since`: erster Lauf einer ununterbrochenen Reihe, in der
+    der Kalender nicht lesbar war (dann wird nicht neu geplant).
+    `calendar_alert_sent_at`: Push verschickt; bei Erholung folgt eine Entwarnung.
+    """
+    calendar_failing_since: str | None = None
+    calendar_last_error: str | None = None
+    calendar_alert_sent_at: str | None = None
+
+
+@dataclass
 class CalendarEventsCache:
     """Hash für eine Calendar-Event-Klasse (z.B. #Tibber, #Vorhersage).
 
@@ -120,6 +133,7 @@ class State:
     plans: PlansCache = field(default_factory=PlansCache)
     hardware: HardwareState = field(default_factory=HardwareState)
     energy: EnergyState = field(default_factory=EnergyState)
+    health: HealthState = field(default_factory=HealthState)
     tibber_events: CalendarEventsCache = field(default_factory=CalendarEventsCache)
     forecast_events: CalendarEventsCache = field(default_factory=CalendarEventsCache)
     # Kalender (GOOGLE_CALENDAR_ID), für den plans gilt, und Kalender
@@ -209,6 +223,13 @@ def load_state(base_dir: str) -> State:
         logging.warning(f"⚠️ EnergyState-Felder ungültig ({e}). Verwende leeren Energie-State.")
         energy = EnergyState()
 
+    health_raw = data.get("health", {}) or {}
+    try:
+        health = HealthState(**health_raw)
+    except TypeError as e:
+        logging.warning(f"⚠️ HealthState-Felder ungültig ({e}). Verwende leeren Health-State.")
+        health = HealthState()
+
     # event_ids: bis 2026-11-25 mitgespeichert, aber nie gelesen (gelöscht wird
     # per Hashtag). Alte state.json enthält das Feld noch.
     tibber_events_raw = dict(data.get("tibber_events", {}) or {})
@@ -229,7 +250,7 @@ def load_state(base_dir: str) -> State:
 
     return State(
         schema_version=version, tibber=tibber, forecast=forecast,
-        vehicle=vehicle, plans=plans, hardware=hardware, energy=energy,
+        vehicle=vehicle, plans=plans, hardware=hardware, energy=energy, health=health,
         tibber_events=tibber_events, forecast_events=forecast_events,
         calendar_id=data.get("calendar_id"),
         price_calendar_id=data.get("price_calendar_id"),

@@ -179,6 +179,10 @@ def build_snapshot(
             "charging_set_at": state.hardware.last_charging_set_at,
             "heartbeat_at": state.hardware.last_heartbeat_at,
         },
+        "health": {
+            "calendar_failing_since": state.health.calendar_failing_since,
+            "calendar_last_error": state.health.calendar_last_error,
+        },
         "tibber": {
             "last_success_at": state.tibber.last_success_at,
             "last_error": state.tibber.last_error,

@@ -562,12 +562,14 @@ def _run_locked(base_dir: str, config) -> None:
     plans: list[ChargePlan] | None = None
     targets_by_id: dict = {}
     plan_context: dict = {}
+    calendar_error: str | None = None
     if not tibber_only_dicts and not forecast_only:
         logging.warning("⚠️ Keine Preise verfügbar — Kalender-Sync übersprungen.")
     else:
         creds = authenticate(os.path.join(base_dir, "service_account.json"))
         if creds is None:
             logging.error("❌ Google Calendar Authentifizierung fehlgeschlagen — Kalender-Sync übersprungen.")
+            calendar_error = "Anmeldung bei Google fehlgeschlagen"
     if creds is not None:
         _reset_caches_on_calendar_change(state, config.google_calendar_id, config.prices_calendar_id)
         try:
@@ -575,11 +577,14 @@ def _run_locked(base_dir: str, config) -> None:
                 config, creds, state, vehicle_status, merged, now, plan_context,
             )
         except CalendarUnavailable as error:
+            calendar_error = str(error)
             logging.warning(
                 f"⚠️ Kalender nicht lesbar ({error}) — keine Neuplanung, "
                 "der zuletzt gespeicherte Ladeplan gilt weiter."
             )
     replanned = plans is not None
+    if replanned or calendar_error is not None:
+        _track_calendar_health(config, state, calendar_error, now)
     if plans is None:
         plans = _stored_plans(state)
 
@@ -668,6 +673,48 @@ def _run_locked(base_dir: str, config) -> None:
     save_state(base_dir, state)
 
     logging.info("Skript abgeschlossen.")
+
+
+def _track_calendar_health(config, state, error: str | None, now: datetime) -> None:
+    """Kalender-Ausfall merken; nach CALENDAR_ALERT_AFTER einmal per Push melden.
+
+    Grund (2026-12-11): Drei Tage lang war der Kalender wegen eines IPv6-Problems
+    nicht lesbar, das Skript plante nicht neu, und das stand nur im cron.log.
+    """
+    health = state.health
+    if error is None:
+        if health.calendar_alert_sent_at and health.calendar_failing_since:
+            since = to_local(parser.isoparse(health.calendar_failing_since))
+            _notify(config, "✅ Kalender wieder lesbar",
+                    f"Ausfall seit {since.strftime('%d.%m. %H:%M')} vorbei, es wird wieder neu geplant.")
+        state.health = type(health)()
+        return
+    if health.calendar_failing_since is None:
+        health.calendar_failing_since = now.isoformat()
+    health.calendar_last_error = error[:300]
+    since = parser.isoparse(health.calendar_failing_since)
+    if health.calendar_alert_sent_at is None and now - since >= CALENDAR_ALERT_AFTER:
+        hours = (now - since).total_seconds() / 3600
+        if _notify(
+            config, "⚠️ Ladeplanung: Kalender nicht lesbar",
+            f"Seit {hours:.0f} h wird nicht neu geplant, der letzte Plan gilt weiter. Fehler: {error[:150]}",
+        ):
+            health.calendar_alert_sent_at = now.isoformat()
+
+
+def _notify(config, title: str, message: str) -> bool:
+    """Push über Home Assistant, falls `notify_service` eingerichtet ist."""
+    ha_cfg = config.homeassistant
+    if not ha_cfg.enabled or not ha_cfg.api_token or not ha_cfg.notify_service:
+        logging.warning(f"⚠️ {title}: {message}")
+        return False
+    client = HomeAssistantClient(
+        base_url=ha_cfg.base_url, api_token=ha_cfg.api_token, timeout_seconds=ha_cfg.timeout_seconds,
+    )
+    ok = client.notify(ha_cfg.notify_service, title, message)
+    if ok:
+        logging.info(f"📲 Benachrichtigung verschickt: {title}")
+    return ok
 
 
 def _write_dashboard(
@@ -826,6 +873,8 @@ def _measure_energy(config, state, tibber_prices: list[dict], base_dir: str) -> 
 
 # Bis wann nach der Erinnerungszeit ein Ladeblock "heute Nacht" ist.
 UNPLUGGED_REMINDER_WINDOW = timedelta(hours=12)
+# So lange darf der Kalender ausfallen, bevor eine Push-Nachricht kommt.
+CALENDAR_ALERT_AFTER = timedelta(hours=2)
 
 
 def _remind_unplugged(
