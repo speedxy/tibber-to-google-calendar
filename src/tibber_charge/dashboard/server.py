@@ -169,7 +169,9 @@ def make_handler(base_dir: str, password: str | None, calendar_id: str | None = 
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", cache)
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
+            # same-origin statt no-referrer: Bei no-referrer schicken Browser in
+            # Formularen „Origin: null“, die Anmeldung scheiterte daran (iPhone).
+            self.send_header("Referrer-Policy", "same-origin")
             self.send_header(
                 "Content-Security-Policy",
                 "default-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -225,7 +227,9 @@ def make_handler(base_dir: str, password: str | None, calendar_id: str | None = 
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 length = MAX_BODY + 1
-            if length > MAX_BODY or not self._same_origin():
+            # Keine Origin-Prüfung: ein fremdes Formular kann höchstens mit dem
+            # richtigen Passwort anmelden, und das kennt es nicht.
+            if length > MAX_BODY:
                 self._login_page("Ungültige Anfrage.", HTTPStatus.BAD_REQUEST)
                 return
             form = parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
@@ -316,6 +320,8 @@ def make_handler(base_dir: str, password: str | None, calendar_id: str | None = 
                 self._json(HTTPStatus.FORBIDDEN, {"error": "Aktionen nur mit DASHBOARD.password"})
                 return
             if not self._same_origin() or not (self.headers.get("Content-Type") or "").startswith("application/json"):
+                logging.warning("Aktion abgelehnt: Origin=%r Host=%r Content-Type=%r", self.headers.get("Origin"),
+                                self.headers.get("Host"), self.headers.get("Content-Type"))
                 self._json(HTTPStatus.FORBIDDEN, {"error": "Nur von der Dashboard-Seite"})
                 return
             try:

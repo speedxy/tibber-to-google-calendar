@@ -194,6 +194,16 @@ def test_anmeldung_setzt_cookie_fuer_ein_jahr(dashboard):
     assert (base / "dashboard_secret").stat().st_mode & 0o077 == 0
 
 
+def test_anmeldung_mit_origin_null(dashboard):
+    """iPhone-Formular schickte „Origin: null“ und bekam „Ungültige Anfrage“."""
+    start, _ = dashboard
+    url = start(password="geheim")
+    status, _, headers = _raw(url, "POST", "/login", body="password=geheim", headers={
+        "Content-Type": "application/x-www-form-urlencoded", "Origin": "null"})
+    assert status == 303 and "laden_session=" in headers["Set-Cookie"]
+    assert _raw(url, "GET", "/login")[2]["Referrer-Policy"] == "same-origin"
+
+
 def test_anmeldung_falsches_passwort_und_bremse(dashboard):
     start, _ = dashboard
     url = start(password="geheim")
