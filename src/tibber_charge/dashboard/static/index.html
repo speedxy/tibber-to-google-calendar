@@ -66,6 +66,7 @@ h3 { font-size: 14px; margin: 16px 0 8px; font-weight: 650; }
 .action-form .field { display: flex; align-items: center; gap: 6px; color: var(--text); }
 .pair { display: flex; flex-direction: column; gap: 8px; }
 .form-tabs { display: none; }
+.narrow-only { display: none; }
 input { font: inherit; padding: 6px 8px; border: 1px solid var(--axis); border-radius: 6px; background: var(--surface); color: var(--text); }
 input[type=number] { width: 80px; }
 button.primary, .action-form button {
@@ -136,7 +137,11 @@ details summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
 .nowrap { white-space: nowrap; }
 .scroll { max-height: 420px; overflow: auto; }
 @media (max-width: 560px) {
-  .hide-narrow { display: none; }
+  .hide-narrow { display: none !important; }
+  .narrow-only { display: inline; }
+  #tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  #tiles .value { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #tiles .label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   th, td { padding: 6px 4px; }
   main { padding: 10px 10px 40px; }
   header { margin-bottom: 8px; }
@@ -400,11 +405,14 @@ function render() {
   renderPriceTable(p, now);
 }
 
-function tile(label, value, sub) {
-  return el("div", { class: "tile" },
+// short: kürzerer Untertitel fürs Handy (vier Kacheln in einer Zeile)
+function tile(label, value, sub, short, cls = "") {
+  return el("div", { class: `tile ${cls}` },
     el("div", { class: "label" }, label),
     el("div", { class: "value" }, value),
-    el("div", { class: "sub" }, sub || ""));
+    el("div", { class: "sub" },
+      el("span", { class: short != null ? "hide-narrow" : "" }, sub || ""),
+      short != null ? el("span", { class: "narrow-only" }, short) : ""));
 }
 
 function renderTiles({ prices, blocks }, now) {
@@ -413,24 +421,29 @@ function renderTiles({ prices, blocks }, now) {
   const v = data.vehicle;
   if (v) {
     const range = v.range_km ? ` · ${Math.round(v.range_km)} km` : "";
-    box.append(tile(v.vehicle_name || "Auto", v.soc != null ? `${v.soc} %` : "–", `Akkustand${range}`));
     const plug = v.is_connected ? "Eingesteckt" : "Nicht eingesteckt";
+    // Handy: Stecker-Kachel entfällt, der Status steht in der Auto-Kachel
+    const plugShort = v.is_charging ? "lädt" : v.is_connected ? "eingesteckt" : "nicht eingesteckt";
+    box.append(tile(v.vehicle_name || "Auto", v.soc != null ? `${v.soc} %` : "–", `Akkustand${range}`, plugShort));
     const src = data.connection_from_wallbox ? "laut Wallbox" : "laut Auto";
     const hw = data.hardware.charging_state === "on" ? "Wallbox freigegeben" : "Wallbox gesperrt";
-    box.append(tile("Stecker", plug, `${src} · ${v.is_charging ? "lädt" : hw}`));
+    box.append(tile("Stecker", plug, `${src} · ${v.is_charging ? "lädt" : hw}`, null, "hide-narrow"));
   }
   const cur = prices.find((x) => x.t <= now && now - x.t < SLOT_MS);
-  if (cur) box.append(tile("Preis jetzt", ct(cur.total), `${fTime(cur.t)}–${fTime(new Date(+cur.t + SLOT_MS))} · ${KIND_LABEL[cur.kind]}`));
+  if (cur) box.append(tile("Preis jetzt", ct(cur.total), `${fTime(cur.t)}–${fTime(new Date(+cur.t + SLOT_MS))} · ${KIND_LABEL[cur.kind]}`,
+    `bis ${fTime(new Date(+cur.t + SLOT_MS))}`));
   const future = blocks.filter((b) => b.e > now).sort((a, b) => a.s - b.s);
   if (future.length) {
     const b = future[0];
     const when = b.s <= now ? `läuft bis ${fTime(b.e)}` : `${fDayTime(b.s)}–${fTime(b.e)}`;
-    box.append(tile("Nächstes Laden", b.s <= now ? "jetzt" : relative(b.s, now), `${when} · ${kwh(b.expected_kwh)}`));
+    const today = dayKey(b.s) === dayKey(now);
+    const whenShort = b.s <= now ? `bis ${fTime(b.e)}` : `${today ? "" : fWeekday(b.s) + " "}${fTime(b.s)}–${fTime(b.e)}`;
+    box.append(tile(el("span", {}, el("span", { class: "hide-narrow" }, "Nächstes "), "Laden"), b.s <= now ? "jetzt" : relative(b.s, now), `${when} · ${kwh(b.expected_kwh)}`, whenShort));
     const totKwh = future.reduce((s, x) => s + x.expected_kwh, 0);
     const totCost = future.reduce((s, x) => s + x.expected_cost_eur, 0);
-    box.append(tile("Geplant", euro(totCost), `${kwh(totKwh)} · Ø ${ct(totKwh ? totCost / totKwh : 0)}`));
+    box.append(tile("Geplant", euro(totCost), `${kwh(totKwh)} · Ø ${ct(totKwh ? totCost / totKwh : 0)}`, kwh(totKwh)));
   } else {
-    box.append(tile("Nächstes Laden", "nichts geplant", ""));
+    box.append(tile(el("span", {}, el("span", { class: "hide-narrow" }, "Nächstes "), "Laden"), "–", "nichts geplant"));
   }
 }
 
