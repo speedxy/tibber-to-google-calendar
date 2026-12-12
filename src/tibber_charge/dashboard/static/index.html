@@ -391,6 +391,18 @@ function prepared() {
   return { prices, blocks, periods };
 }
 
+// „Alles“ nur zeigen, wenn es mehr ist als 7 Tage (Schätzpreise für ein Ladeziel hinter dem Prognosefenster)
+function syncRangeButtons(prices, now) {
+  const last = prices.length ? +prices[prices.length - 1].t + SLOT_MS : 0;
+  const more = last > +now + 168 * 3600e3;
+  const allBtn = document.querySelector('.seg button[data-range="all"]');
+  allBtn.hidden = !more;
+  if (!more && range === "all") {
+    range = "168";
+    document.querySelectorAll(".seg button[data-range]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.range === range)));
+  }
+}
+
 function render() {
   const now = new Date();
   const generated = new Date(data.generated_at);
@@ -408,6 +420,7 @@ function render() {
   document.getElementById("notice").replaceChildren(...notes.map((n) => el("div", {}, n)));
 
   const p = prepared();
+  syncRangeButtons(p.prices, now);
   renderTiles(p, now);
   renderChart(p, now);
   renderPhases(now);
