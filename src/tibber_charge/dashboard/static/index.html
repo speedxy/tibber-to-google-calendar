@@ -99,6 +99,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .tile .value { font-size: 24px; font-weight: 650; margin: 2px 0; }
 .tile .sub { font-size: 13px; color: var(--text-2); }
 .toolbar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.toolbar-left { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
 .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .seg button {
   font: inherit; font-size: 13px; padding: 4px 12px; border: 0; background: transparent;
@@ -152,7 +153,7 @@ details summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
   .tile .label, .tile .sub { font-size: 11px; line-height: 1.3; }
   .tile .value { font-size: 17px; margin: 0; }
   .toolbar .chart-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-  .toolbar { justify-content: flex-end; margin-bottom: 4px; }
+  .toolbar { margin-bottom: 4px; }
   .legend { font-size: 12px; gap: 2px 12px; }
   /* Laden steuern: ein Formular zur Zeit, von/bis nebeneinander */
   .form-tabs { display: flex; width: 100%; margin-bottom: 10px; }
@@ -188,7 +189,13 @@ details summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
 
   <section class="card" aria-labelledby="h-chart">
     <div class="toolbar">
-      <h2 id="h-chart" class="chart-title" style="margin:0">Strompreis und Ladeplan</h2>
+      <div class="toolbar-left">
+        <h2 id="h-chart" class="chart-title" style="margin:0">Strompreis und Ladeplan</h2>
+        <div class="seg" role="group" aria-label="Auflösung">
+          <button type="button" data-res="15" aria-pressed="true">15 min</button>
+          <button type="button" data-res="60" aria-pressed="false">1 h</button>
+        </div>
+      </div>
       <div class="seg" role="group" aria-label="Zeitraum">
         <button type="button" data-range="48" aria-pressed="false">48 h</button>
         <button type="button" data-range="168" aria-pressed="true">7 Tage</button>
@@ -317,6 +324,9 @@ window.fetch = async (...args) => {
   return res;
 };
 
+// Auflösung des Diagramms: Viertelstunden oder Stundenmittel, gemerkt im Browser
+let res = localStorage.getItem("chartRes") === "60" ? "60" : "15";
+document.querySelectorAll(".seg button[data-res]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.res === res)));
 let range = window.matchMedia("(max-width: 560px)").matches ? "48" : "168";
 document.querySelectorAll(".seg button[data-range]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.range === range)));
 let tz = "Europe/Berlin";
@@ -462,7 +472,26 @@ function renderTiles({ prices, blocks }, now) {
 const premium = (p) => p.kind !== "tibber" && p.raw_total != null && p.total - p.raw_total > 0.0005;
 const shown = (p) => premium(p) ? p.raw_total : p.total;
 
-function renderChart({ prices, blocks, periods }, now) {
+// Stundenmittel; Quelle der Stunde = unsicherste enthaltene (Tibber < Prognose < Schätzung)
+const KIND_RANK = { tibber: 0, forecast: 1, estimate: 2 };
+function hourly(prices) {
+  const out = [];
+  for (const p of prices) {
+    const h = Math.floor(+p.t / 3600e3) * 3600e3;
+    let cur = out[out.length - 1];
+    if (!cur || +cur.t !== h) { cur = { t: new Date(h), items: [] }; out.push(cur); }
+    cur.items.push(p);
+  }
+  return out.map(({ t, items }) => {
+    const avg = (f) => items.reduce((s, q) => s + f(q), 0) / items.length;
+    const k = items.reduce((a, q) => (KIND_RANK[q.kind] > KIND_RANK[a] ? q.kind : a), items[0].kind);
+    return { t, kind: k, total: avg((q) => q.total), raw_total: avg(shown) };
+  });
+}
+
+function renderChart({ prices: all, blocks, periods }, now) {
+  const slot = res === "60" ? 3600e3 : SLOT_MS;
+  const prices = res === "60" ? hourly(all) : all;
   const host = document.getElementById("chart");
   const tip = document.getElementById("tip");
   host.querySelector("svg")?.remove();
@@ -478,9 +507,9 @@ function renderChart({ prices, blocks, periods }, now) {
   const H = M.t + plotH + laneGap + laneH * 3 + laneGap + M.b;
 
   const start = new Date(Math.floor((+now - 6 * 3600e3) / SLOT_MS) * SLOT_MS);
-  const lastEnd = new Date(+prices[prices.length - 1].t + SLOT_MS);
+  const lastEnd = new Date(+prices[prices.length - 1].t + slot);
   const end = range === "all" ? lastEnd : new Date(Math.min(+lastEnd, +now + Number(range) * 3600e3));
-  const visible = prices.filter((x) => +x.t + SLOT_MS > +start && x.t < end);
+  const visible = prices.filter((x) => +x.t + slot > +start && x.t < end);
   if (!visible.length) return;
 
   let lo = Math.min(...visible.map(shown));
@@ -577,7 +606,7 @@ function renderChart({ prices, blocks, periods }, now) {
     const closeRun = () => { if (runStart !== null) area += `L${prevEnd},${base}L${runStart},${base}Z`; runStart = null; };
     for (const p of visible) {
       if (p.kind !== k) { closeRun(); prevEnd = null; continue; }
-      const xs = x(Math.max(+p.t, +start)), xe = x(Math.min(+p.t + SLOT_MS, +end)), yy = y(shown(p));
+      const xs = x(Math.max(+p.t, +start)), xe = x(Math.min(+p.t + slot, +end)), yy = y(shown(p));
       if (prevEnd !== null && Math.abs(prevEnd - xs) < 0.5) {
         d += `L${xs},${yy}L${xe},${yy}`;
         area += `L${xs},${yy}L${xe},${yy}`;
@@ -595,7 +624,7 @@ function renderChart({ prices, blocks, periods }, now) {
     let band = "", planLine = "", prevPlan = null;
     for (const p of visible) {
       if (p.kind !== k || !premium(p)) { prevPlan = null; continue; }
-      const xs = x(Math.max(+p.t, +start)), xe = x(Math.min(+p.t + SLOT_MS, +end));
+      const xs = x(Math.max(+p.t, +start)), xe = x(Math.min(+p.t + slot, +end));
       const yt = y(p.total), yr = y(p.raw_total);
       band += `M${xs},${yt}H${xe}V${yr}H${xs}Z`;
       planLine += (prevPlan !== null && Math.abs(prevPlan - xs) < 0.5) ? `L${xs},${yt}L${xe},${yt}` : `M${xs},${yt}L${xe},${yt}`;
@@ -624,9 +653,9 @@ function renderChart({ prices, blocks, periods }, now) {
     const r = svg.getBoundingClientRect();
     const px = (clientX - r.left) * (W / r.width);
     const t = +start + ((px - M.l) / (W - M.l - M.r)) * (+end - +start);
-    const p = visible.find((q) => +q.t <= t && t < +q.t + SLOT_MS);
+    const p = visible.find((q) => +q.t <= t && t < +q.t + slot);
     if (!p) return hide();
-    const cx = x(+p.t + SLOT_MS / 2);
+    const cx = x(+p.t + slot / 2);
     cross.setAttribute("x1", cx); cross.setAttribute("x2", cx); cross.setAttribute("visibility", "visible");
     dot.setAttribute("cx", cx); dot.setAttribute("cy", y(shown(p)));
     dot.setAttribute("fill", `var(--s-${p.kind})`); dot.setAttribute("visibility", "visible");
@@ -634,7 +663,7 @@ function renderChart({ prices, blocks, periods }, now) {
     const blocked = periods.find((b) => b.s <= p.t && p.t < b.e);
     const lines = [
       el("div", {}, el("strong", {}, ct(shown(p), 1)), " ", el("span", { class: "muted" }, KIND_LABEL[p.kind])),
-      el("div", { class: "muted" }, `${fDay(p.t)} ${fTime(p.t)}–${fTime(new Date(+p.t + SLOT_MS))}`),
+      el("div", { class: "muted" }, `${fDay(p.t)} ${fTime(p.t)}–${fTime(new Date(+p.t + slot))}`),
     ];
     if (premium(p)) {
       lines.push(el("div", { class: "muted" }, `Planung rechnet mit ${ct(p.total, 1)}`),
@@ -1121,6 +1150,12 @@ function bandChart(host, items) {
   attachTip(host, svg, W, items, (it) => { dot.setAttribute("cx", it.x); dot.setAttribute("cy", it.y); dot.setAttribute("visibility", "visible"); return [it.x, it.y]; });
 }
 
+document.querySelectorAll(".seg button[data-res]").forEach((btn) => btn.addEventListener("click", () => {
+  res = btn.dataset.res;
+  localStorage.setItem("chartRes", res);
+  document.querySelectorAll(".seg button[data-res]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+  if (data) render();
+}));
 document.querySelectorAll(".seg button[data-range]").forEach((btn) => btn.addEventListener("click", () => {
   range = btn.dataset.range;
   document.querySelectorAll(".seg button[data-range]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
