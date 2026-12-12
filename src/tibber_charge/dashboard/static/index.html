@@ -192,8 +192,8 @@ details summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
       <div class="toolbar-left">
         <h2 id="h-chart" class="chart-title" style="margin:0">Strompreis und Ladeplan</h2>
         <div class="seg" role="group" aria-label="Auflösung">
-          <button type="button" data-res="15" aria-pressed="true">15 min</button>
-          <button type="button" data-res="60" aria-pressed="false">1 h</button>
+          <button type="button" data-res="60" aria-pressed="true">60m</button>
+          <button type="button" data-res="15" aria-pressed="false">15m</button>
         </div>
       </div>
       <div class="seg" role="group" aria-label="Zeitraum">
@@ -325,7 +325,7 @@ window.fetch = async (...args) => {
 };
 
 // Auflösung des Diagramms: Viertelstunden oder Stundenmittel, gemerkt im Browser
-let res = localStorage.getItem("chartRes") === "60" ? "60" : "15";
+let res = localStorage.getItem("chartRes") === "15" ? "15" : "60";
 document.querySelectorAll(".seg button[data-res]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.res === res)));
 let range = window.matchMedia("(max-width: 560px)").matches ? "48" : "168";
 document.querySelectorAll(".seg button[data-range]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.range === range)));
