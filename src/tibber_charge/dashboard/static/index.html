@@ -215,7 +215,7 @@ details summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
       <span><i class="key-line" style="border-color:var(--s-forecast)"></i>Prognose</span>
       <span><i class="key-line" style="border-color:var(--s-estimate)"></i>Schätzung aus Verlauf</span>
       <span><i class="key-rect" style="background:var(--s-forecast);opacity:.25"></i>Risikoaufschlag (schwache Linie: Preis für die Planung)</span>
-      <span><i class="key-rect" style="background:var(--s-forecast)"></i>Günstige Phase (★ kräftig)</span>
+      <span><i class="key-rect" style="background:linear-gradient(90deg,var(--s-tibber) 50%,var(--s-forecast) 50%)"></i>Günstige Phase (Farbe = Quelle, ★ kräftig)</span>
       <span><i class="key-rect" style="background:var(--charge)"></i>Geplantes Laden</span>
       <span><i class="key-rect" style="background:var(--block)"></i>Gesperrt (#nocharge / #noauto)</span>
     </div>
@@ -573,8 +573,10 @@ function renderChart({ prices: all, blocks, periods }, now) {
   // Lanes: Günstig / Laden / Sperre
   const clipX = (d) => Math.max(M.l, Math.min(W - M.r, x(d)));
   const phases = (data.cheap_phases || []).map((p) => ({ ...p, s: new Date(p.start), e: new Date(p.end) }));
+  // Handy: kein Platz links, die Namen stehen klein in der Spur (nach den Balken gezeichnet, mit Hof)
+  const narrowLanes = [];
   const lane = (row, label) => {
-    if (narrow) return;
+    if (narrow) { narrowLanes.push([row, label]); return; }
     const ty = lanesTop + row * laneH + laneH - 2;
     const t = svgEl("text", { x: M.l - 6, y: ty, "text-anchor": "end", "font-size": 10, fill: "var(--text-2)" });
     t.textContent = label;
@@ -603,6 +605,12 @@ function renderChart({ prices: all, blocks, periods }, now) {
     const x1 = clipX(p.s), x2 = clipX(p.e);
     svg.append(svgEl("rect", { x: x1, y: lanesTop + 2 * laneH + 1, width: Math.max(2, x2 - x1 - 1), height: laneH - 2, rx: 2,
       fill: "var(--block)", opacity: p.name === "noauto" ? 0.55 : 1 }));
+  }
+  for (const [row, label] of narrowLanes) {
+    const t = svgEl("text", { x: M.l + 2, y: lanesTop + row * laneH + laneH - 3, "font-size": 9, fill: "var(--text-2)",
+      stroke: "var(--surface)", "stroke-width": 3, "paint-order": "stroke", "stroke-linejoin": "round" });
+    t.textContent = label.toLowerCase();
+    svg.append(t);
   }
 
   // Preislinien als Stufen, je Quelle ein Pfad, darunter eine nach unten auslaufende Fläche
