@@ -443,7 +443,17 @@ function renderTiles({ prices, blocks }, now) {
     const totCost = future.reduce((s, x) => s + x.expected_cost_eur, 0);
     box.append(tile("Geplant", euro(totCost), `${kwh(totKwh)} · Ø ${ct(totKwh ? totCost / totKwh : 0)}`, kwh(totKwh)));
   } else {
-    box.append(tile(el("span", {}, el("span", { class: "hide-narrow" }, "Nächstes "), "Laden"), "–", "nichts geplant"));
+    box.append(tile(el("span", {}, el("span", { class: "hide-narrow" }, "Nächstes "), "Laden"), "–", "nichts geplant", "kein Plan"));
+    // Statt „Geplant“: die nächste günstige Phase, hilft beim Laden von Hand
+    const next = (data.cheap_phases || []).map((p) => ({ ...p, s: new Date(p.start), e: new Date(p.end) }))
+      .filter((p) => p.e > now).sort((a, b) => a.s - b.s)[0];
+    if (next) {
+      const today = dayKey(next.s) === dayKey(now);
+      const when = next.s <= now ? `bis ${fTime(next.e)}` : `${today ? "" : fWeekday(next.s) + " "}${fTime(next.s)}–${fEnd(next.s, next.e)}`;
+      box.append(tile("Günstig", next.s <= now ? "jetzt" : relative(next.s, now), `${when} · Ø ${ct(next.avg)}`, `Ø ${ct(next.avg)}`));
+    } else {
+      box.append(tile("Günstig", "–", "keine günstige Phase"));
+    }
   }
 }
 
